@@ -3,7 +3,7 @@ import { cartRows, instances, kitRows, planRows, count } from "../site/assets/mo
 import { entries, customerAvailability, businessAvailability } from "../site/assets/scenario-data-v2.mjs";
 import {
   apartmentFrames, apartmentIdeas, buyRows, companionDevices, conditions, matchesRole, resolveChange,
-  resolveScenes, scenarioFrames, sceneAliases, ScenarioPlayer,
+  resolveScenes, scenarioFrames, sceneAliases, ScenarioPlayer, kitScenarioPreview,
 } from "../site/assets/scenario-v2.mjs";
 
 const played = new Set();
@@ -40,6 +40,31 @@ for (const [room, selections] of Object.entries(customerAvailability)) {
     }
   }
 }
+
+const kitExamples = {
+  entry: ["E01","E03","E04"],
+  kitchen: ["K01","K01","K06"],
+  living: ["L01","L04","L06"],
+  bedroom: ["B01","B02","B01"],
+  nursery: ["N01","N03","N05"],
+  bath: ["W01","W03","W06"],
+};
+for (const [room, examples] of Object.entries(kitExamples)) {
+  for (const color of ["white","carbon"]) {
+    const previews = ["basic","comfort","max"].map(level=>kitScenarioPreview(room,level,color));
+    assert.deepEqual(previews.map(({example})=>example.id),examples,room);
+    assert.equal(new Set(previews.map(({example,detail})=>example.id+" "+(detail ?? ""))).size,3,room);
+  }
+}
+const cooking = kitScenarioPreview("kitchen","comfort","white");
+assert.ok(cooking.detail && cooking.example.buyRoles.includes("switch2"));
+assert.ok(!kitScenarioPreview("kitchen","basic","white").example.buyRoles.includes("switch2"));
+const morning = kitScenarioPreview("bedroom","comfort","white");
+assert.ok(morning.detail && morning.example.buyRoles.includes("radiator"));
+const bedtime = kitScenarioPreview("bedroom","max","white");
+assert.ok(bedtime.detail && !bedtime.example.buyRoles.includes("socket"));
+assert.ok(kitScenarioPreview("bedroom","max","white",{safeLoads:true}).example.buyRoles.includes("socket"));
+
 for (const [plan, variants] of Object.entries(businessAvailability)) {
   for (const [variant, rooms] of Object.entries(variants)) {
     for (const color of ["white","carbon"]) {

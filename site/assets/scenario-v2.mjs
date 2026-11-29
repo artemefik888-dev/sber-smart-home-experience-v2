@@ -1,4 +1,4 @@
-import { baseSku, count, deviceInfo, instances, roomType } from "./model.mjs";
+import { baseSku, count, deviceInfo, instances, kitRows, roomType } from "./model.mjs";
 import { entries, roleSku, customerAvailability, businessAvailability, deprecatedIds, globalIdeas } from "./scenario-data-v2.mjs";
 
 export const partnerLabel = "Партнёрское устройство · вне комплекта и расчёта";
@@ -75,6 +75,31 @@ export function resolveScenes(room, rows, options={}) {
     };
   });
 }
+
+const previousKitLevel = { comfort:"basic", max:"comfort" };
+const kitSceneUpgrades = {
+  kitchen: {
+    comfort:{ id:"K01", detail:"Вместе с подсветкой столешницы включается рабочий свет." },
+  },
+  bedroom: {
+    comfort:{ id:"B02", detail:"К пробуждению радиатор переходит на утреннюю уставку." },
+    max:{ id:"B01", detail:"После настройки розетка отключает выбранный прибор на ночь." },
+  },
+};
+export function kitScenarioPreview(room, level, color, settings) {
+  const scenarios = resolveScenes(room,kitRows(room,level,color),{ level,settings });
+  const previousLevel = previousKitLevel[level];
+  if (!previousLevel) return { scenarios, example:scenarios[0] };
+  const previousIds = new Set(resolveScenes(room,kitRows(room,previousLevel,color),{
+    level:previousLevel,settings,
+  }).map(scene=>scene.id));
+  const added = scenarios.find(scene=>!previousIds.has(scene.id));
+  if (added) return { scenarios, example:added };
+  const upgrade = kitSceneUpgrades[room]?.[level];
+  const expanded = upgrade && scenarios.find(scene=>scene.id===upgrade.id);
+  return { scenarios, example:expanded ?? scenarios[0], detail:expanded ? upgrade.detail : "" };
+}
+
 export function buyRows(s, rows) {
   const picks=new Map();
   for (const role of s.buyRoles) {

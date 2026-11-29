@@ -298,6 +298,8 @@ select,input[type=number],input[type=text] { min-height:38px; min-width:0; max-w
 .kit-example { min-height:53px; }
 .kit-example p { color:var(--ink); line-height:1.3; }
 .kit-example small { display:block; margin-top:4px; color:var(--muted); font-size:.82rem; }
+.kit-scenario-links { display:grid; gap:2px; list-style:none; margin:0; padding:0 12px 9px; }
+.kit-scenario-links a { display:block; font-size:.88rem; line-height:1.35; }
 .kit-offer { display:grid; grid-template-columns:1fr auto; grid-template-areas:"price try" "add try"; align-items:center; gap:8px; }
 .kit-offer .price { grid-area:price; font-size:1.43rem; white-space:nowrap; }
 .kit-offer .kit-try { grid-area:try; color:#12664b; text-align:center; }

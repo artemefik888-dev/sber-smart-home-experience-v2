@@ -6,8 +6,8 @@ import {
 import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs?v=20261129.12";
 import {
   resolveScenes, buyRows, conditions, scenarioFrames, resolveChange, companionDevices,
-  sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer,
-} from "./scenario-v2.mjs?v=20261129.12";
+  sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer, kitScenarioPreview,
+} from "./scenario-v2.mjs?v=20261129.13";
 import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.12";
 import { downloadSpecification } from "./export.mjs";
 import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.12";
@@ -751,14 +751,18 @@ function stories() {
 
 function kitDetails(room,level) {
   const items=kitRows(room,level,state.color);
-  const scenarios=resolveScenes(room,items,{level});
-  const example=scenarios[0];
+  const settings=state.simulation[scopeFor("","",room)];
+  const {scenarios,example,detail}=kitScenarioPreview(room,level,state.color,settings);
+  const scenePath=id=>path("room",room,{level,scene:id});
+  const scenarioLinks=scenarios.map(scene=>'<li>'+link(esc(scene.name),scenePath(scene.id),"text-link")+'</li>').join("");
   return '<div class="kit-levels" role="group" aria-label="Уровень набора">'+Object.entries(levels).map(([key,label])=>
     btn(label,"kit-level",{room,level:key},"kit-level",'aria-pressed="'+(key===level)+'"')).join("")+'</div>'+
     '<div class="kit-example" aria-live="polite"><p>'+esc(example?.name ?? rooms[room].story)+'</p>'+
-    (scenarios.length>1?'<small>Сценариев '+scenarios.length+'</small>':"")+'</div>'+
-    '<div class="kit-offer">'+price(total(items))+link("Попробовать",path("room",room,{level,scene:example?.id}),"button kit-try")+
+    (detail?'<small>'+esc(detail)+'</small>':"")+'</div>'+
+    '<div class="kit-offer">'+price(total(items))+link("Попробовать",scenePath(example?.id),"button kit-try")+
     btn(kitInCart(room,level)?"В комплекте ✓":"Добавить набор","add-kit",{room,level},"button primary kit-add")+'</div>'+
+    '<details class="disclosure"><summary>Сценарии набора <span>'+scenarios.length+'</span></summary>'+
+    '<ul class="kit-scenario-links">'+scenarioLinks+'</ul></details>'+
     disclosures(items,"Состав",{detail:false});
 }
 
@@ -1640,11 +1644,11 @@ document.addEventListener("click", event => {
   if (action==="kit-level" && route.name==="pick" && Object.hasOwn(roomKits,room) && Object.hasOwn(levels,level)) {
     const card=button.closest(".room-kit-card");
     const contents=card.querySelector(".kit-level-content");
-    const detailsOpen=contents.querySelector("details").open;
+    const expanded=Array.from(contents.querySelectorAll(":scope > details"),detail=>detail.open);
     state.pickerLevels[room]=level;
     save();
     contents.innerHTML=kitDetails(room,level);
-    contents.querySelector("details").open=detailsOpen;
+    contents.querySelectorAll(":scope > details").forEach((detail,index)=>{detail.open=expanded[index];});
     contents.querySelector('[data-do="kit-level"][aria-pressed="true"]').focus({preventScroll:true});
     return;
   }
