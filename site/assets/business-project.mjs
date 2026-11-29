@@ -1,5 +1,5 @@
-import { applyAdjustments, caseRows, kitRows, layouts, makeRow, planRows, roomType } from "./model.mjs?v=20261129.2";
-import { pinGroup } from "./plan.mjs?v=20261129.2";
+import { applyAdjustments, caseRows, kitRows, layouts, makeRow, planRows, roomType } from "./model.mjs?v=20261129.8";
+import { pinGroup } from "./plan.mjs?v=20261129.8";
 
 export const uses = {
   max:["light","climate","safety","controls"], light:["light","controls"],

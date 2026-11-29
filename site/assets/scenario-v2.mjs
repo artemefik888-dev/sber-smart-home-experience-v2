@@ -145,13 +145,13 @@ const bedtime = smart => P({switch2:true,home:false,bulb:smart?85:0,socket:true,
   F("Радиатор получил ночную уставку",warmNight,"radiator"),
   F("Выбранный прибор обесточен",{socket:false},"socket"),
 ],smart?"У кровати мягкий свет, остальная комната темнее.":"Обычный свет выключен.");
-const breakfast = smart => P({switch2:false,"switch2.2":false,strip:0,home:false,kettle:22},F("Настало время завтрака",{$window:".86"}),[
+const breakfast = smart => P({switch2:false,"switch2.2":false,strip:0,home:false,kettle:22,$kettleHeating:false,$kettleDone:false},F("Настало время завтрака",{$window:".86"}),[
   F(smart?"Лента даёт мягкий утренний свет":"Включён обеденный контур",smart?{strip:[43,"amber"]}:{"switch2.2":true}),
   ...(smart?[F("Включён обеденный контур",{"switch2.2":true},"switch2")]:[]),
   F("Home подтверждает режим",{home:true,$note:"Пора завтракать"}),
-  F("Совместимый чайник подтвердил безопасное состояние",{kettle:57},"kettle"),
-  F("Чайник завершает демо нагрева",{kettle:92},"kettle"),
-],smart?"Кухня освещена к завтраку.":"Обеденный контур включён.");
+  F("Чайник нагревает воду",{kettle:57,$kettleHeating:true},"kettle"),
+  F("Нагрев завершён · 92 °C",{kettle:92,$kettleHeating:false,$kettleDone:true},"kettle"),
+],smart?"Кухня освещена. Чайник закончил нагрев.":"Обеденный контур включён, вода нагрета.");
 const movies = smart => P({switch2:true,"switch2.2":!smart,strip:0,home:false,curtain:100},F("Команда «Время отдыха»",{}),[
   F("Основной свет гаснет",{switch2:false}),
   ...(smart?[F("Лента переходит в мягкий фон",{strip:[61,"amber"]})]:[]),

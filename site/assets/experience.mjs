@@ -2,18 +2,19 @@ import {
   catalog, rooms, roomKits, layouts, cases, levels, functions, tasks, planLabels, deviceInfo,
   roomName, roomType, count, total, rub, kitRows, planRows, caseRows, makeRow, instances, groupRows, baseSku,
   recommendedKits, cartRows, quantity, questionTypes, caseRoom,
-} from "./model.mjs?v=20261129.2";
-import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs?v=20261129.5";
+} from "./model.mjs?v=20261129.10";
+import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs?v=20261129.10";
 import {
   resolveScenes, buyRows, conditions, scenarioFrames, resolveChange, companionDevices,
   sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer,
-} from "./scenario-v2.mjs?v=20261129.2";
-import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.5";
+} from "./scenario-v2.mjs?v=20261129.10";
+import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.10";
 import { downloadSpecification } from "./export.mjs";
-import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.5";
-import { importPlan, loadPlanPreview, analyzePlanLocally } from "./plan-file.mjs?v=20261129.5";
+import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.10";
+import { robotArtFor, captureReturn, syncRobot } from "./device-motion.mjs";
+import { importPlan, loadPlanPreview, analyzePlanLocally } from "./plan-file.mjs?v=20261129.10";
 import { boxOverlap } from "./plan-pilot.mjs";
-import { projectRows, projectType, regions, namesFor, sourceKey, normalizeBox, typeName, suggestedLayout, groupQuantity, sumGroups } from "./business-project.mjs?v=20261129.5";
+import { projectRows, projectType, regions, namesFor, sourceKey, normalizeBox, typeName, suggestedLayout, groupQuantity, sumGroups } from "./business-project.mjs?v=20261129.10";
 
 const app = document.querySelector("#app");
 const notice = document.querySelector("#toast");
@@ -25,6 +26,7 @@ const legacyKey = "sber-smart-home-experience-v1";
 const esc = raw => String(raw ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c]);
 const attrs = (values = {}) => Object.entries(values).map(([key,val]) => ' data-'+key+'="'+esc(val)+'"').join("");
 const asset = id => "./assets/rooms/" + (id==="kitchen_living"?"studio-release-2":rooms[roomType(id)]?.image ?? rooms.living.image) + ".jpg";
+const roomArtId = type => type==="kitchen_living" ? type : roomType(type);
 const logo = "./assets/sber-smart-home-logo.jpg";
 const keys = Object.keys( roomKits );
 const sectors = { repair: "Ремонтным компаниям", developer: "Девелоперам" };
@@ -114,7 +116,7 @@ let manualReaction = null;
 let robotTimer;
 let activeRobot;
 let returningRobot;
-const livingRobotDuration = 5820;
+let activeKettle;
 let voiceOpen = false;
 let lastRoute = "";
 const scrollPositions = new Map();
@@ -166,6 +168,9 @@ function stop() {
   if (activeRobot) put(activeRobot.scope,activeRobot.unit,false);
   activeRobot=null;
   returningRobot=null;
+  if (activeKettle) controlValues(activeKettle).$kettleHeating=false;
+  if (sceneRun && state.controls[sceneRun.scope]?.$kettleHeating) controlValues(sceneRun.scope).$kettleHeating=false;
+  activeKettle=null;
   if (sceneRun) for (const unit of sceneRun.units.filter(d=>d.kind==="robot")) put(sceneRun.scope,unit,false);
   manualReaction = null;
   sceneRun = null;
@@ -257,8 +262,12 @@ function home(shop = false) {
   return '<div class="wrap">'+contents+'<section class="home-rooms"><div class="row heading-row"><h2>Выберите комнату</h2>'+link("Открыть план",path("tour"),"text-link")+'</div><div class="room-tiles">'+
     Object.entries(rooms).filter(([id]) => roomKits[id]).map(([id,room]) => link(image(id)+'<span>'+esc(room.name)+'</span>',path("room",id),"room-tile")).join("")+'</div></section></div>';
 }
+const productAsset = image => "./assets/products/"+esc(image)+"?v=3";
 function productImage(d, cls = "") {
-  if (d.image) return '<img src="./assets/products/'+esc(d.image)+'" class="product-img '+cls+'" alt="" decoding="async">';
+  if (d.image) return '<img src="'+productAsset(d.image)+'" class="product-img '+cls+'" alt="" decoding="async">';
+  if (d.partner && ["robot","kettle"].includes(d.kind)) {
+    return '<img src="./assets/partners/'+d.kind+'.webp" class="product-img '+cls+'" alt="" decoding="async">';
+  }
   const code = { switch:"▣", relay:"▤", lamp:"◉", strip:"≈", night:"◕", water:"◈", valve:"◈", curtain:"◧", robot:"◎", kettle:"♨", humidifier:"≋" }[d.kind] ?? "◦";
   return '<span class="product-symbol '+cls+'" aria-hidden="true">'+code+'</span>';
 }
@@ -277,6 +286,15 @@ function groups(rows, names = {}, onRoom) {
 }
 function scopeFor(segment, plan, room) { return segment ? segment+":"+plan+":"+room : "b2c:"+room; }
 function currentValue(scope, d) { return state.controls[scope]?.[d.id] ?? defaults[d.kind] ?? false; }
+function visibleDeviceState(scope,d) {
+  const value=currentValue(scope,d);
+  if(d.kind==="kettle") {
+    const settings=state.controls[scope];
+    return (settings?.$kettleHeating?"Нагрев · ":settings?.$kettleDone?"Готово · ":"")+value+" °C";
+  }
+  if(d.kind==="robot" && returningRobot?.scope===scope) return "Возвращается на базу";
+  return stateLabel(d.kind,value);
+}
 function controlValues(scope) { return state.controls[scope] ??= {}; }
 function put(scope, d, value) {
   if (!d) return;
@@ -342,7 +360,9 @@ function run(context, scenario, voice, trigger = "") {
   track(repeated?"scenario_repeat":"scenario_start",{ id:scenario.id, room, segment, voice });
   const steps = [program.event,...program.frames,{ text:program.result,changes:{} }].map(step=>{
     const roles = Object.keys(step.changes);
-    const hold = step.changes.robot===true ? (context.type==="living"?livingRobotDuration:4550) : roles.includes("curtain") ? 1700 :
+    const hold = step.changes.robot===true ? (robotArtFor(roomArtId(context.type))?.duration ?? 4500)+120 : roles.includes("curtain") ? 1700 :
+      step.changes.$kettleHeating ? 2150 :
+      Object.hasOwn(step.changes,"strip") && ["L01","BL01"].includes(scenario.id) ? 1650 :
       roles.includes("radiator") ? 2520 : roles.includes("$valveMoving") ? 1550 :
       roles.includes("leak") || roles.includes("$water") ? 1450 : 1130;
     return { ...step, hold };
@@ -362,13 +382,12 @@ function run(context, scenario, voice, trigger = "") {
 }
 function toggleDevice(context, device) {
   const { kind, id } = device;
+  if (kind==="kettle") return heatKettle(context,device);
   if (kind==="robot" && returningRobot?.scope===context.scope) return;
-  const next=!currentValue(context.scope,device);
-  const actor=!next && kind==="robot" && context.type==="living" ? app.querySelector(".robot-travel") : null;
-  const origin=actor && !reduced() ? [
-    actor.offsetLeft/actor.parentElement.clientWidth*100,
-    actor.offsetTop/actor.parentElement.clientHeight*100,
-  ] : null;
+  const linearLight=["lamp","night","strip"].includes(kind);
+  const current=currentValue(context.scope,device);
+  const next=linearLight ? current>0?0:kind==="night"?42:65 : !current;
+  const returning=!next && kind==="robot" && !reduced() ? captureReturn(app.querySelector(".scene-image"),roomArtId(context.type)) : null;
   const flavors={ water:["K03","W01"], valve:["U01","W06"], motion:["W03","E05","E02"], door:["E04","E01"] }[kind];
   const story=next && (!context.allowed||context.allowed.has(id)) && context.scenes.find(s=>flavors?.includes(s.id));
   track("device_control",{unit:id,room:context.room});
@@ -383,21 +402,42 @@ function toggleDevice(context, device) {
       put(context.scope,device,false);
       manualReaction={scope:context.scope,anchor:id,message:"Робот вернулся на базу"};
       updateState(true);
-    },context.type==="living"?livingRobotDuration:4600);
-  } else if (origin) {
-    returningRobot={scope:context.scope,origin};
+    },(robotArtFor(roomArtId(context.type))?.duration ?? 4500)+120);
+  } else if (returning) {
+    returningRobot={scope:context.scope,...returning};
     manualReaction.message="Робот возвращается на базу";
     robotTimer=setTimeout(()=>{
       returningRobot=null;
       manualReaction={scope:context.scope,anchor:id,message:"Робот на базе"};
       updateState(true);
-    },1260);
+    },returning.duration+100);
   }
   const controls=controlValues(context.scope);
   if (kind==="valve") controls.$water=false;
   if (["valve","water","door","motion"].includes(kind)) delete controls.$note;
   if (kind==="speaker" && next) { prepareAudio(); playCue(); }
   return updateState(true);
+}
+function heatKettle(context,device) {
+  const {scope}=context;
+  const controls=controlValues(scope);
+  const heating=controls.$kettleHeating;
+  stop();
+  controls.$kettleDone=false;
+  if (heating) {
+    manualReaction={scope,anchor:device.id,message:"Нагрев остановлен · "+currentValue(scope,device)+" °C"};
+    return updateState(true);
+  }
+  activeKettle=scope;
+  const heat=[{temperature:22,hold:850},{temperature:58,hold:1100},{temperature:79,hold:1000},{temperature:92}];
+  timeline.start(heat,(step,index)=>{
+    controls.$kettleHeating=index<heat.length-1;
+    controls.$kettleDone=!controls.$kettleHeating;
+    put(scope,device,step.temperature);
+    manualReaction={scope,anchor:device.id,message:visibleDeviceState(scope,device)};
+    if(controls.$kettleDone) activeKettle=null;
+    updateState(true);
+  });
 }
 function roomContext(room, level, rows, opts = {}) {
   const units = instances(opts.demoRows ?? rows);
@@ -451,11 +491,13 @@ function stage(context, chosen) {
   const effectColors = { amber:"#ffc071", mint:"#74efb3", purple:"#c1a2ff", snow:"#ebf5ff", red:"#ff415c", sunset:"#ff8b57" };
   const secondary = !controls.$fan && units.some(d=>d.kind==="switch" && controls[d.id+":secondary"]);
   const strip = lighting.some(d=>d.kind==="strip" && currentValue(scope,d));
-  const returning=returningRobot?.scope===scope ? returningRobot.origin : null;
+  const kettle=units.find(d=>d.kind==="kettle");
+  const kettleTemperature=kettle ? currentValue(scope,kettle) : 22;
+  const returning=returningRobot?.scope===scope;
   const classList = [returning?"robot-returning":"",!ordinary && units.some(d=>d.kind==="switch")?"dim":"",glow?"glow":"",warm?"warm":"",water?"wet":"",valveClosed?"closed-water":"",
     vals("socket").includes(false)?"power-off":"",vals("speaker").includes(true)?"playing":"",vals("media").includes(true)?"media-on":"",
     vals("curtain").some(v=>v<60)?"curtain-down":"",vals("robot").includes(true)?"cleaning":"",
-    vals("kettle").some(v=>v>25)?"boiling":"",smoke?"mist":"",vals("floor").some(v=>v>23)?"floor-warm":"",
+    kettle&&controls.$kettleHeating?"kettle-heating":"",kettle&&controls.$kettleDone?"kettle-done":"",smoke?"mist":"",vals("floor").some(v=>v>23)?"floor-warm":"",
     vals("door").includes(true)?"door-open":"",vals("motion").includes(true)?"motion-now":"",
     strip?"strip-on":"",secondary?"secondary-on":"",controls.$fan?"fan-on":"",controls.$valveMoving?"valve-moving":"",
     controls.$window?"window-active":"",color==="red"&&strip?"red-alert":"",
@@ -470,7 +512,7 @@ function stage(context, chosen) {
     const muted = !unit.partner && !unit.component && context.allowed && !context.allowed.has(unit.id);
     return btn(productImage(unit)+'<span class="pin-caption">'+label+'</span>',"device",
       { unit:unit.id }, "scene-pin"+(live?" chosen":"")+(pulse?" pulse":"")+(muted?" neutral":"")+(unit.partner?" partner-pin":""),
-      'aria-label="'+label+'" aria-pressed="'+live+'" style="--x:'+x+'%;--y:'+y+'%"');
+      'aria-label="'+label+'" aria-pressed="'+live+'" data-kind="'+unit.kind+'" style="--x:'+x+'%;--y:'+y+'%"');
   };
   const thermostat = units.find(d=>d.kind==="heat");
   const temperature = vals("climate").find(v=>v<36);
@@ -479,29 +521,42 @@ function stage(context, chosen) {
   const targetTemp = controls.$target ?? (thermostat ? controls[thermostat.id+":target"] : null);
   const text = focus?.kind==="heat" && targetTemp && temperature ? "Сейчас "+temperature+" °C · нагрев до "+targetTemp+" °C"
     : valveClosed ? "Краны закрыты · поток остановлен"
-    : message?.message ?? (focus ? stateLabel(focus.kind,currentValue(scope,focus)) : controls.$note ?? "");
+    : message?.message ?? (focus ? visibleDeviceState(scope,focus) : controls.$note ?? "");
   const point = focus && devicePosition(context.type,focus);
   const [noticeX,noticeY] = point ? [point[0]<50?point[0]+16:point[0]-16,point[1]<24?point[1]+13:point[1]-12] : [28,18];
   const noticeHtml = state.showSceneLabels && text ? '<div class="stage-notice-wrap" role="status"><div class="stage-notice" style="--notice-x:'+noticeX+
     '%;--notice-y:'+noticeY+'%;--notice-delay:'+(message?.statusDelay ?? .26)+'s"><small>'+esc(focus?.component?"Датчик СЗОП":focus?deviceInfo[focus.kind][0]:play?.scene.name ?? "")+
     '</small>'+esc(text)+'</div></div>' : "";
   const stripUnit=lighting.find(d=>d.kind==="strip");
-  const lampUnit=lighting.find(d=>["lamp","night"].includes(d.kind));
-  const artRoom=context.type==="kitchen_living"?context.type:roomType(context.type);
+  const lampUnit=lighting.find(d=>d.kind==="lamp");
+  const night=lighting.find(d=>d.kind==="night");
+  const artRoom=roomArtId(context.type);
+  const litUnit=lampUnit ?? (artRoom==="nursery"?null:night);
+  const coordinates=kind=>units.some(unit=>unit.kind===kind) ? devicePosition(context.type,{kind,index:0}) : null;
+  const speakerPoint=coordinates("speaker"), motionPoint=coordinates("motion"), socketPoint=coordinates("socket");
+  const effectAnchor=(prefix,point)=>point ? '--'+prefix+'-x:'+point[0]+'%;--'+prefix+'-y:'+point[1]+'%;' : "";
   const art=curtainsGeometry(artRoom,vals("curtain")[0] ?? 100);
   const lightColor = unit => effectColors[controls[unit?.id+":accent"]] ?? effectColors.amber;
   const artStyle = '--ceiling:'+(ordinary || !units.some(d=>["switch","relay"].includes(d.kind)) ? 1 : 0)+
     ';--strip-strength:'+(stripUnit ? currentValue(scope,stripUnit)/100 : 0)+';--strip-color:'+lightColor(stripUnit)+
-    ';--lamp-strength:'+(lampUnit ? currentValue(scope,lampUnit)/100 : 0)+';--lamp-color:'+lightColor(lampUnit)+
+    ';--lamp-strength:'+(litUnit ? currentValue(scope,litUnit)/100 : 0)+';--lamp-color:'+lightColor(litUnit)+
+    ';--night-strength:'+(night ? currentValue(scope,night)/100 : 0)+';--night-color:'+lightColor(night)+
     ';--opening:'+art.progress+';--cloth-x:'+art.x+'%;--cloth-top:'+art.top+'%;--cloth-bottom:'+art.bottom+
     '%;--cloth-near:'+art.near+'%;--cloth-ceiling:'+art.ceilingNear+'%;--cloth-floor:'+art.floorNear+'%;'+
-    (returning?'--robot-return-x:'+returning[0]+'%;--robot-return-y:'+returning[1]+'%;':"");
-  const ratio = roomType(context.type)==="kitchen"?"640/572":["living","utility"].includes(roomType(context.type))?"4/3":"589/440";
-  return '<div class="scene-image interior '+classList+'" data-room-art="'+esc(artRoom)+'" data-phase="'+phase+'" data-scope="'+esc(scope)+'" style="'+artStyle+'--scene-ratio:'+ratio+';--strength:'+(glow/100)+';--light:'+effectColors[color]+';--window:'+(controls.$window ?? 0)+';--leak-x:'+leak[0]+'%;--leak-y:'+leak[1]+'%;--heat-x:'+heating[0]+'%;--heat-y:'+heating[1]+'%">'+
-    image(context.type)+interiorObjects(artRoom)+'<div class="effect heat"></div>'+
-    '<div class="effect floor"></div><div class="effect steam"></div><div class="effect humid"></div>'+
+    effectAnchor("speaker",speakerPoint)+effectAnchor("motion",motionPoint)+effectAnchor("socket",socketPoint);
+  const ratio = artRoom==="kitchen"?"640/572":["living","utility","kitchen_living"].includes(artRoom)?"4/3":"589/440";
+  const stageObjects={robot:units.some(d=>d.kind==="robot"),kettle,nightImage:night?.image?productAsset(night.image):"",
+    nightTitle:night?.sku==="SBDV-00126"?"Ночник «Космонавт» у кровати":"Ночник у кровати",temperature:kettleTemperature};
+  return '<div class="scene-image interior '+classList+'" data-room-art="'+esc(artRoom)+'" data-phase="'+phase+'" data-scope="'+esc(scope)+
+    '" data-actors="'+[stageObjects.robot,Boolean(kettle),esc(night?.image),Boolean(speakerPoint),Boolean(motionPoint),Boolean(socketPoint)].join("|")+
+    '" style="'+artStyle+'--scene-ratio:'+ratio+';--strength:'+
+    (glow/100)+';--light:'+effectColors[color]+';--window:'+(controls.$window ?? 0)+';--leak-x:'+leak[0]+'%;--leak-y:'+leak[1]+'%;--heat-x:'+heating[0]+'%;--heat-y:'+heating[1]+'%">'+
+    image(context.type)+interiorObjects(artRoom,stageObjects)+'<div class="effect heat"></div>'+
+    '<div class="effect floor"></div><div class="effect humid"></div>'+
     '<div class="effect window-light"></div><div class="effect secondary-light"></div><div class="effect fan"></div><div class="effect media-screen"></div>'+
-    '<div class="effect door"></div><div class="effect motion"></div><div class="effect audio"><i></i><i></i><i></i></div><div class="effect appliance"></div>'+
+    '<div class="effect door"></div>'+(motionPoint?'<div class="effect motion"></div>':"")+
+    (speakerPoint?'<div class="effect audio"><i></i><i></i><i></i></div>':"")+
+    (socketPoint?'<div class="effect appliance"></div>':"")+
     '<div class="scene-pins">'+units.map(marker).join("")+'</div>'+noticeHtml+'</div>';
 }
 function inventory(context, roomLink = false) {
@@ -511,7 +566,7 @@ function inventory(context, roomLink = false) {
   const layout = unit => {
     const label = deviceInfo[unit.kind][0] + (unit.index ? " " + (unit.index+1) : "");
     const tone = allowed && !allowed.has(unit.id) ? " neutral" : "";
-    return btn(productImage(unit)+'<span><b>'+esc(label)+'</b><small>'+esc(tone?"Не входит в выбранный набор":stateLabel(unit.kind,currentValue(scope,unit)))+(devicePosition(context.type,unit)?"":" · Вне кадра")+'</small></span>',
+    return btn(productImage(unit)+'<span><b>'+esc(label)+'</b><small>'+esc(tone?"Не входит в выбранный набор":visibleDeviceState(scope,unit))+(devicePosition(context.type,unit)?"":" · Вне кадра")+'</small></span>',
       "device",{ unit:unit.id },"device-row"+tone);
   };
   return '<details class="disclosure" '+(roomLink?'open':'')+'><summary>Устройства в интерьере <span>'+prods.length+'</span></summary>'+
@@ -528,7 +583,7 @@ const actionLabels = {
 const sliders = {
   strip:[0,100,5,"Яркость ленты"], lamp:[0,100,5,"Яркость лампы"], night:[0,100,5,"Яркость ночника"],
   heat:[0,100,1,"Открытие клапана"], floor:[18,31,1,"Цель тёплого пола"], curtain:[0,100,10,"Открытие штор"],
-  kettle:[22,99,1,"Температура воды"], humidifier:[30,65,1,"Влажность"],
+  humidifier:[30,65,1,"Влажность"],
 };
 function devicePanel(context, selected) {
   if (!selected) return "";
@@ -569,10 +624,14 @@ function devicePanel(context, selected) {
   if (kind==="curtain") {
     controls += '<div class="mini-colors">'+[0,50,100].map(value=>chip(value+"%",actual===value,"set-curtain",{unit:id,value})).join("")+'</div>';
   }
+  if (kind==="kettle") controls=btn(state.controls[context.scope]?.$kettleHeating?"Остановить нагрев":"Нагреть чайник",
+    "toggle-device",{unit:id},"button soft");
+  if (kind==="robot") controls=btn(returningRobot?.scope===context.scope?"Возвращается на базу":actual?"Вернуть на базу":"Запустить робота",
+    "toggle-device",{unit:id},"button soft",returningRobot?.scope===context.scope?"disabled":"");
   const connected = context.scenes.filter(s=>s.requires ? s.requires.some(role=>matchesRole(selected,role)) : s.required.includes(kind));
   const included = context.allowed && !context.allowed.has(id) ? '<p class="mini-note">Не входит в выбранный набор. Управление доступно для демонстрации.</p>' : "";
   return '<div class="device-control">'+btn('К сценариям',"device-close",{},"text-link")+
-    '<div class="control-head">'+productImage(selected)+'<div><h3>'+meta[0]+'</h3><p>'+esc(stateLabel(kind,actual))+'</p></div></div>'+
+    '<div class="control-head">'+productImage(selected)+'<div><h3>'+meta[0]+'</h3><p>'+esc(visibleDeviceState(context.scope,selected))+'</p></div></div>'+
     '<p class="muted">'+esc(selected.location||meta[2])+(selected.sku?' · '+esc(selected.sku):"")+'</p>'+
     (selected.partner?'<p class="mini-note">'+partnerLabel+'</p>':included)+controls+
     (connected.length && !included?'<h4>Запустить этим устройством</h4><div class="short-actions">'+connected.map(s=>btn(esc(s.name),"device-run",{ id:s.id,unit:id },"chip")).join("")+'</div>':"")+'</div>';
@@ -590,7 +649,7 @@ function phone(context, active, selected) {
       '<div>'+context.scenes.filter(s=>s.category===category).map(s=>btn(esc(s.name),"scene",{id:s.id},"chip")).join("")+'</div></details>').join("")+'</div>'+
     (state.controls[context.scope]?.$note?'<p class="phone-alert" role="status">'+esc(state.controls[context.scope].$note)+'</p>':"")+
     (selected?'<div class="phone-device-control">'+devicePanel(context,selected)+'</div>':"")+'<h4>Устройства</h4>'+
-    '<div class="phone-devices">'+context.units.filter(d=>!d.component && (d.partner||!context.allowed||context.allowed.has(d.id))).map(d=>btn('<b>'+esc(deviceInfo[d.kind][0])+'</b><span>'+esc(stateLabel(d.kind,currentValue(context.scope,d)))+(d.partner?" · Партнёрское":"")+'</span>',
+    '<div class="phone-devices">'+context.units.filter(d=>!d.component && (d.partner||!context.allowed||context.allowed.has(d.id))).map(d=>btn(productImage(d)+'<span><b>'+esc(deviceInfo[d.kind][0])+'</b><small>'+esc(visibleDeviceState(context.scope,d))+(d.partner?" · Партнёрское":"")+'</small></span>',
       "phone-device",{unit:d.id},"phone-device")).join("")+'</div><div class="phone-home-bar" aria-hidden="true"></div></div></section>';
 }
 function scenePanel(context, active, chosen) {
@@ -630,18 +689,26 @@ function sceneWorkspace(context) {
     ["safeLoads","Назначить допустимую нагрузку розетке",context.rows.some(d=>matchesRole(d,"socket")) && context.scenes.some(s=>["K03","B01","BB01","N01"].includes(s.id))],
     ["hub","Уже есть совместимый хаб Zigbee",context.selectable && context.scenes.some(s=>s.requires && conditions(s,context.rows).includes("Zigbee"))],
   ].filter(([, , show])=>show);
-  const fastActions=context.type==="living" ? context.units.filter(d=>["switch","robot"].includes(d.kind) && !d.index &&
+  const quickKinds={living:["switch","robot"],kitchen:["kettle","robot"],nursery:["lamp","night"]}[context.type] ?? [];
+  const fastActions=context.units.filter(d=>quickKinds.includes(d.kind) && !d.index &&
     (d.partner||!context.allowed||context.allowed.has(d.id))).map(d=>{
     const on=currentValue(context.scope,d);
     const returning=d.kind==="robot" && returningRobot?.scope===context.scope;
-    return btn(d.kind==="switch"?(on?"Выключить свет":"Включить свет"):(returning?"Возвращается на базу":on?"Вернуть на базу":"Запустить робота"),
-      "toggle-device",{unit:d.id},"chip scene-quick",'aria-pressed="'+Boolean(on)+'"'+(returning?" disabled":""));
-  }).join("") : "";
+    const heating=d.kind==="kettle" && state.controls[context.scope]?.$kettleHeating;
+    const phrase={switch:on?"Выключить свет":"Включить свет",lamp:on?"Выключить настольный свет":"Включить настольный свет",
+      night:on?"Выключить ночник":"Включить ночник",kettle:heating?"Остановить нагрев":"Нагреть чайник",
+      robot:returning?"Возвращается на базу":on?"Вернуть на базу":"Запустить робота"};
+    return btn(phrase[d.kind],
+      "toggle-device",{unit:d.id},"chip scene-quick",'aria-pressed="'+Boolean(d.kind==="kettle"?heating:on)+'"'+(returning?" disabled":""));
+  }).join("");
+  const showcase=context.scenes.find(s=>context.type==="living"?["L01","BL01"].includes(s.id):context.type==="kitchen"&&["K07","BK03"].includes(s.id));
+  const quickScene=showcase ? btn((sceneRun?.scene.id===showcase.id?"Повторить":"Запустить")+' «'+esc(showcase.name)+'»',
+    "run",{id:showcase.id},"chip scene-run-quick") : "";
   return '<div class="scene-layout"><section class="scene-main"><div class="scene-head"><div>'+eyebrow(esc(contexts))+
     '<h1>'+esc(context.name)+'</h1></div><div class="action-row">'+btn("Приложение «Салют»","voice-toggle",{},"button")+
     (!context.segment ? toggler(state.color) : "")+'</div></div>'+
     stage(context,chosen)+'<div class="scene-below"><div class="scene-tools">'+
-    fastActions+chip("Подписи в кадре",state.showSceneLabels,"scene-labels")+'</div>'+inventory(context)+'</div></section>'+
+    fastActions+quickScene+chip("Подписи в кадре",state.showSceneLabels,"scene-labels")+'</div>'+inventory(context)+'</div></section>'+
     '<aside class="scene-sidebar">'+(voiceOpen?phone(context,active,chosen):scenePanel(context,active,chosen))+
     (categories.length?'<section class="room-stories" aria-label="Сценарии комнаты"><div class="pills" role="group" aria-label="Категории сценариев">'+
       categories.map(key=>chip(esc(storyTasks[key] ?? "Умный дом"),key===category,"scene-category",{id:key})).join("")+'</div>'+
@@ -1432,12 +1499,14 @@ function render(keepInterior = false) {
   const incoming=document.createElement("template");
   incoming.innerHTML=markup;
   const nextStage=incoming.content.querySelector(".scene-image");
-  const sameStage=priorStage && nextStage?.dataset.scope===priorStage.dataset.scope &&
+  const sameStage=priorStage && nextStage?.dataset.scope===priorStage.dataset.scope && nextStage.dataset.actors===priorStage.dataset.actors &&
     nextStage.querySelector("img").getAttribute("src")===priorStage.querySelector("img").getAttribute("src");
   if (sameStage) {
     priorStage.className=nextStage.className;
     priorStage.dataset.phase=nextStage.dataset.phase;
     priorStage.style.cssText=nextStage.style.cssText;
+    const temperature=priorStage.querySelector(".kettle-value");
+    if (temperature) temperature.textContent=nextStage.querySelector(".kettle-value").textContent;
     priorStage.querySelector(".scene-pins").replaceWith(nextStage.querySelector(".scene-pins"));
     priorStage.querySelector(".stage-notice-wrap")?.remove();
     const caption=nextStage.querySelector(".stage-notice-wrap");
@@ -1453,6 +1522,8 @@ function render(keepInterior = false) {
     app.replaceChildren(incoming.content);
   }
   app.dataset.key = currentKey;
+  const liveStage=app.querySelector(".scene-image");
+  syncRobot(liveStage,returningRobot?.scope===liveStage?.dataset.scope ? returningRobot : null,reduced());
   if (previouslyIn!==currentKey) {
     const rail=app.querySelector(".room-rail"), card=rail?.querySelector(".active");
     if (card && rail.scrollWidth>rail.clientWidth) rail.scrollLeft=card.offsetLeft-rail.offsetLeft-(rail.clientWidth-card.clientWidth)/2;
@@ -1468,6 +1539,11 @@ function revealStage() {
   const stage = app.querySelector(".scene-image");
   if (!stage) return;
   const bounds = stage.getBoundingClientRect();
+  const above = document.querySelector(".site-header").getBoundingClientRect().bottom;
+  if (matchMedia("(max-width: 760px)").matches && bounds.top<above) {
+    stage.scrollIntoView({block:"start",behavior:reduced()?"instant":"smooth"});
+    return;
+  }
   if (bounds.bottom < 170 || bounds.top > innerHeight-180) {
     stage.scrollIntoView({ block:"center", behavior:reduced()?"instant":"smooth" });
   }
@@ -1609,13 +1685,8 @@ document.addEventListener("click", event => {
     if (instant && device.component) {
       const protection=context.scenes.find(s=>s.id==="U01"||s.id==="W06");
       if (protection) run(context,protection,false,device.id);
-    } else if (instant && ["lamp","strip","night"].includes(device.kind)) {
-      stop();
-      const level=currentValue(context.scope,device)>0?0:65;
-      put(context.scope,device,level);
-      manualReaction={scope:context.scope,anchor:device.id,message:level?"Свет включён · 65%":"Свет выключен"};
-      updateState(true);
-    } else if (instant && !sliders[device.kind] && !["climate","extension"].includes(device.kind)) toggleDevice(context,device);
+    } else if (instant && (["lamp","strip","night"].includes(device.kind) ||
+      !sliders[device.kind] && !["climate","extension"].includes(device.kind))) toggleDevice(context,device);
     return;
   }
   if (action==="toggle-device" && device) return toggleDevice(context,device);

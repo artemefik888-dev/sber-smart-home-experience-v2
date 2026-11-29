@@ -199,7 +199,7 @@ small, .body-small { font-size: .86rem; }
 .media-screen { right:22%; top:24%; width:25%; aspect-ratio:16/9; border:3px solid #22332b; background:radial-gradient(ellipse at 70% 76%,#91e3cc,#31538c 60%,#192839); box-shadow:0 0 32px #90e2cd9e; border-radius:4px; }
 .media-on .media-screen { opacity:.88; }
 .image-caption { position:absolute; top:12px; left:12px; border-radius:999px; padding:5px 11px; background:#fffdf5f2; box-shadow:var(--shadow); font-size:.86rem; font-weight:700; pointer-events:none; }
-.product-img { width:42px; height:42px; object-fit:contain; background:#f7f8f6; border-radius:9px; flex-shrink:0; }
+.product-img { width:42px; height:42px; object-fit:contain; flex-shrink:0; }
 .product-symbol { display:grid; place-items:center; width:42px; height:42px; color:#17664b; background:#e7f4ed; border-radius:9px; font-size:1.38rem; font-weight:600; flex-shrink:0; }
 .scene-below { padding: 14px 16px; display:grid; gap:8px; }
 .phase-list { list-style:none; display:grid; gap:4px; padding:0; margin:0; }

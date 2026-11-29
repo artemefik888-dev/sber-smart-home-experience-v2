@@ -135,30 +135,32 @@ export function stateLabel(type, value) {
 }
 export const deviceTask = deviceCategory;
 export const positions = {
-  living: { switch:[7,50], strip:[49,16], speaker:[15,52], lamp:[66,36], socket:[7,87], climate:[46,45],
-    heat:[90,65], curtain:[89,34], robot:[14,73] },
-  entry: { door:[20,18], switch:[49,49], motion:[78,15], hub:[12,57], button:[51,61], speaker:[24,71] },
-  kitchen: { water:[86,89], switch:[9,56], motion:[12,17], speaker:[44,71], strip:[73,50], socket:[80,62],
-    climate:[32,43], heat:[13,73], robot:[71,92], kettle:[93,54] },
-  bedroom: { switch:[8,54], lamp:[39,45], speaker:[47,58], climate:[23,34], heat:[77,62], socket:[91,74],
-    curtain:[83,30], humidifier:[28,72] },
-  nursery: { night:[83,48], switch:[93,58], speaker:[29,63], lamp:[52,18], climate:[15,29], heat:[70,67], socket:[88,83],humidifier:[23,78] },
-  bath: { water:[57,90], floor:[15,55], switch:[9,45], climate:[51,36], valve:[90,72], motion:[88,14] },
+  living: { switch:[6,51], strip:[52,17], speaker:[15,54], lamp:[67,36], socket:[6,87], climate:[77,31],
+    heat:[91,66], curtain:[91,32], robot:[15,72] },
+  entry: { door:[43,15], switch:[49,49], motion:[89,17], button:[53,61] },
+  kitchen: { water:[79,84], motion:[54,22], speaker:[61,53], strip:[72,42], socket:[79,51],
+    climate:[53,38], robot:[94,72], kettle:[89,45] },
+  bedroom: { lamp:[40,47], climate:[51,31], heat:[83,61],
+    curtain:[62,28], humidifier:[47,86] },
+  nursery: { night:[36.5,68.5], speaker:[90,18], lamp:[86.6,39.5], climate:[36,35], heat:[65,64], socket:[94,82],humidifier:[58,83] },
+  bath: { water:[83,90], climate:[58,40], motion:[87,13] },
   utility: { valve:[63,18], water:[64,92] },
   kitchen_living: { switch:[8,53], strip:[73,35], speaker:[24,52], lamp:[56,45], socket:[86,68], climate:[33,38],
     heat:[59,75], curtain:[94,35], robot:[58,89],water:[85,89],kettle:[86,58] },
 };
 export function devicePosition(room, unit) {
-  if (unit.component) return room==="utility" ? [61,92] : [30,91];
+  if (unit.component) return room==="utility" ? [61,92] : [19,89];
   if (unit.xy) return unit.xy.map(n=>Math.min(94,Math.max(6,n*100)));
   const presets = {
     "У входа":[12,52],"На полу в мокрой зоне":[55,88],"На внутренней стене":[42,37],"У радиатора":[82,67],
   };
   if (unit.location==="Вне кадра") return null;
   if (presets[unit.location]) return presets[unit.location];
-  if (roomType(room)==="bedroom" && unit.kind==="switch" && unit.index===1) return [57,74];
+  if (roomType(room)==="bedroom" && unit.kind==="switch" && unit.index===1) return [49,51];
   const p = (positions[room] ?? positions[roomType(room)])?.[unit.kind];
   if (!p) return null;
+  if (room==="bath" && unit.kind==="water" && unit.index===1) return [32,88];
+  if (room==="kitchen" && unit.kind==="water" && unit.index>0) return null;
   const shift = unit.index * (unit.kind==="water" ? 13 : 9);
   return [Math.max(5, p[0] - shift), Math.min(94, p[1] + Math.min(2, unit.index))];
 }

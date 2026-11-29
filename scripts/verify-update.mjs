@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { total, count, makeRow, instances } from "../site/assets/model.mjs";
+import { total, count, makeRow, instances, kitRows } from "../site/assets/model.mjs";
 import { projectRows, suggestedLayout, normalizeBox, sumGroups, groupQuantity } from "../site/assets/business-project.mjs";
 import { curtainsGeometry } from "../site/assets/interior.mjs";
 import { sheetScore } from "../site/assets/plan-file.mjs";
 import { renderPlan } from "../site/assets/plan.mjs";
 import { analyzePixels, boxOverlap } from "../site/assets/plan-pilot.mjs";
+import { devicePosition } from "../site/assets/scenes.mjs";
+import { robotArtFor } from "../site/assets/device-motion.mjs";
+import { resolveScenes, scenarioFrames } from "../site/assets/scenario-v2.mjs";
 
 const draft = { variant:"max", selectedRooms:[], types:{}, changes:{}, names:{} };
 assert.equal(total(projectRows("studio",draft,"white")),91380);
@@ -66,4 +69,18 @@ assert.ok(analyzed.every(zone=>zone.verify));
 assert.ok(analyzePixels(pixels,300,200).every(zone=>zone.type==="unknown"));
 assert.equal(boxOverlap([0,0,50,50],[10,10,20,20]),1);
 assert.equal(suggestedLayout({a:{type:"unknown"}}),"");
+
+const lightAtDesk=devicePosition("nursery",{kind:"lamp",index:0});
+const lightAtBed=devicePosition("nursery",{kind:"night",index:0});
+assert.ok(lightAtDesk[0]>=84 && lightAtBed[0]<45 && lightAtBed[1]>65);
+const breakfast=resolveScenes("kitchen",kitRows("kitchen","max")).find(s=>s.id==="K07");
+const kettleSteps=scenarioFrames(breakfast).frames.filter(f=>Object.hasOwn(f.changes,"kettle"));
+assert.deepEqual(kettleSteps.map(f=>f.changes.$kettleHeating),[true,false]);
+assert.equal(kettleSteps.at(-1).changes.kettle,92);
+for(const room of ["kitchen","living"]) {
+  const {track}=robotArtFor(room);
+  assert.deepEqual(track[0].slice(1,4),track.at(-1).slice(1,4));
+  assert.equal((track.at(-1)[4]-track[0][4]+360)%360,0);
+  assert.ok(track.every(([t,x,y],i)=>t>=(track[i-1]?.[0]??0) && x>0 && x<100 && y>78 && y<99));
+}
 console.log("Cinematic positions, source sheet selection, shared project rows and B2B aggregation passed.");

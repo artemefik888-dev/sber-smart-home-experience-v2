@@ -1,4 +1,4 @@
-import { catalog, colorPairs, roomKits, layouts, cases } from "./release-data.mjs?v=20261129.2";
+import { catalog, colorPairs, roomKits, layouts, cases } from "./release-data.mjs?v=20261129.8";
 
 export { catalog, roomKits, layouts, cases };
 export const levels = { basic: "Базовый", comfort: "Комфорт", max: "Максимум" };

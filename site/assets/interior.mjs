@@ -1,11 +1,13 @@
+import { robotArtFor } from "./device-motion.mjs";
+
 const stageArt = {
   living: { curtain:[87.6,97.2,16,5,67.8,78.8], strip:"153,0 261,126 780,126 934,0", spots:[[309,72],[512,67],[703,62]], lamp:[66.5,37.1] },
   kitchen_living: { curtain:[77,95,17,6,75,87], strip:"570,228 899,192", spots:[[286,85],[526,78],[740,71]], lamp:[70,44] },
-  bedroom: { curtain:[68,92,13,8,70,75], strip:"259,155 711,155", spots:[[289,84],[488,69],[705,81]], lamp:[36,44] },
-  nursery: { curtain:[39,68,14,14,57,57], strip:"360,181 698,181", spots:[[240,106],[504,74],[741,90]], lamp:[80,45] },
-  kitchen: { curtain:[6,36,16,16,71,71], strip:"601,278 974,278", spots:[[358,84],[581,113],[784,146]], lamp:[68,48] },
-  bath: { strip:"554,301 893,301", spots:[[255,88],[554,69],[769,103]], lamp:[72,41] },
-  entry: { strip:"356,142 776,142", spots:[[327,111],[540,99],[762,104]], lamp:[56,34] },
+  bedroom: { curtain:[68,92,13,8,70,75], strip:"259,155 711,155", spots:[], lamp:[40,47] },
+  nursery: { curtain:[39,68,14,14,57,57], strip:"360,181 698,181", spots:[[232,307]], lamp:[86.6,40.6] },
+  kitchen: { curtain:[6,36,16,16,71,71], strip:"620,343 972,336", spots:[[667,110],[721,101],[781,91]], lamp:[49,29] },
+  bath: { strip:"554,301 893,301", spots:[], lamp:[72,41] },
+  entry: { strip:"356,142 776,142", spots:[[660,217]], lamp:[66,30] },
   utility: { strip:"342,173 747,173", spots:[[508,80]], lamp:[48,35] },
 };
 
@@ -44,12 +46,23 @@ const pipes = '<svg viewBox="0 0 250 92" aria-hidden="true">'+
   '<g fill="#b48f50" stroke="#edf0cf" stroke-width="2"><circle cx="125" cy="29" r="15"/><circle cx="125" cy="67" r="15"/></g>'+
   '<g class="valve-arm"><rect x="104" y="25" width="42" height="8" rx="4"/><rect x="104" y="63" width="42" height="8" rx="4"/></g></svg>';
 
-export function interiorObjects(room) {
+export function interiorObjects(room, {robot, kettle, nightImage, nightTitle, temperature}) {
   const geometry = lightingGeometry(room);
+  const route = robot && robotArtFor(room);
+  const robotImage = route ? '<div class="robot-render-dock" style="--dx:'+route.dock[0]+'%;--dy:'+route.dock[1]+
+    '%;--dw:'+route.dock[2]+'%"><img src="./assets/partners/robot-dock.webp" alt=""></div>'+
+    '<div class="robot-render-travel" style="--rw:'+route.width+'%"><div class="robot-render-plane">'+
+    '<img class="robot-render-hull" src="./assets/partners/robot.webp" alt=""></div></div>' :
+    '<div class="robot-dock"></div><div class="robot-travel"><i></i></div>';
+  const kettleImage = kettle ? '<div class="scene-kettle"><img src="./assets/partners/kettle.webp" alt="Чайник на столешнице">'+
+    '<span class="kettle-led"></span><span class="kettle-vapour"><i></i><i></i><i></i></span>'+
+    '<span class="kettle-value">'+temperature+'°</span></div>' : "";
+  const nightRender = room==="nursery" && nightImage ? '<div class="nursery-night-pool"></div>'+
+    '<div class="nursery-astronaut"><img src="'+nightImage+'" alt="'+nightTitle+'"></div>' : "";
   return '<div class="surface-light ceiling-wash"></div><div class="surface-light lamp-light" style="--lamp-x:'+geometry.lamp[0]+'%;--lamp-y:'+geometry.lamp[1]+'%"></div>'+
     '<div class="surface-light reflected-strip"></div>'+lights(geometry)+
     '<div class="beam-from-window"></div><div class="curtain-track"></div><div class="moving-curtain"></div>'+
-    '<div class="robot-dock"></div><div class="robot-travel"><i></i>'+(room==="living"?'<b class="robot-bearing"></b>':"")+'</div>'+
+    (room==="nursery"?'<div class="nursery-desk-dim"></div><div class="nursery-desk-pool"></div>':"")+nightRender+robotImage+kettleImage+
     '<div class="wet-floor"><i class="falling-water"></i>'+spill+'</div>'+
     '<div class="pipe-detail"><span>Узел подачи воды</span>'+pipes+'<strong class="pipe-open">Поток идёт</strong><strong class="pipe-closed">Поток остановлен</strong></div>';
 }
