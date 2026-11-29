@@ -1,15 +1,18 @@
 import {
   catalog, rooms, roomKits, layouts, cases, levels, functions, tasks, planLabels, deviceInfo,
-  roomName, roomType, count, total, rub, kitRows, planRows, caseRows, makeRow, instances, groupRows,
-  recommendedKits, cartRows, applyAdjustments, quantity, questionTypes, caseRoom,
-} from "./model.mjs";
+  roomName, roomType, count, total, rub, kitRows, planRows, caseRows, makeRow, instances, groupRows, baseSku,
+  recommendedKits, cartRows, quantity, questionTypes, caseRoom,
+} from "./model.mjs?v=20261129.2";
 import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs";
 import {
   resolveScenes, buyRows, conditions, scenarioFrames, resolveChange, companionDevices,
   sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer,
-} from "./scenario-v2.mjs";
-import { renderPlan, geometry, pinGroup } from "./plan.mjs";
+} from "./scenario-v2.mjs?v=20261129.2";
+import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.2";
 import { downloadSpecification } from "./export.mjs";
+import { curtainsGeometry, interiorObjects } from "./interior.mjs";
+import { importPlan, loadPlanPreview } from "./plan-file.mjs";
+import { projectRows, projectType, regions, namesFor, sourceKey, normalizeBox, typeName, suggestedLayout, groupQuantity, sumGroups } from "./business-project.mjs";
 
 const app = document.querySelector("#app");
 const notice = document.querySelector("#toast");
@@ -22,12 +25,12 @@ const asset = id => "./assets/rooms/" + (id==="kitchen_living"?"studio-release-2
 const logo = "./assets/sber-smart-home-logo.jpg";
 const keys = Object.keys( roomKits );
 const sectors = { repair: "Ремонтным компаниям", developer: "Девелоперам" };
-const freshProject = () => ({ variant:"max", budget:150000, changes:{}, names:{}, types:{}, stage:"", selectedRooms:[], tasks:["light","climate","safety"] });
+const freshProject = () => ({ variant:"max", budget:150000, changes:{}, names:{}, types:{}, stage:"", selectedRooms:[], tasks:["light","climate","safety"], units:1 });
 const projectTasks = {
   max:["light","climate","safety"], light:["light"], light_climate:["light","climate"],
   safety:["safety"], safety_light:["light","safety"],
 };
-const freshBusiness = () => ({ color:"white", variants:{}, quantities:{}, options:{}, modules:[], projects:{} });
+const freshBusiness = () => ({ color:"white", variants:{}, quantities:{}, options:{}, modules:[], projects:{}, basket:[] });
 function readStorage(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
@@ -37,24 +40,38 @@ const state = {
   color: saved?.color === "carbon" || (!saved && old?.switchColor === "carbon") ? "carbon" : "white",
   kits: saved?.kits ?? {}, selected: saved?.selected ?? {}, controls: saved?.controls ?? {},
   simulation: saved?.simulation ?? {},
+  showSceneLabels: saved?.showSceneLabels ?? true,
   picker: saved?.picker ?? { tasks: ["light","climate","safety"], rooms: [...keys], budget: 100000 },
   b2b: { repair: { ...freshBusiness(), ...saved?.b2b?.repair }, developer: { ...freshBusiness(), ...saved?.b2b?.developer } },
 };
 const save = () => {
-  try { localStorage.setItem(storage, JSON.stringify(state)); } catch { /* session still works */ }
+  try { localStorage.setItem(storage, JSON.stringify(state)); return true; } catch { return false; }
 };
 function projectFor(id = route.id) {
-  const key = layouts[id] ? id : "two";
-  const business=state.b2b.repair;
+  const key = Object.hasOwn(layouts,id) ? id : "two";
+  const segment=route.name==="recognize"?"repair":sector();
+  const business=state.b2b[segment];
+  const draft=/^[a-f0-9-]{36}$/i.test(route.p.draft ?? "") ? route.p.draft : "";
+  if (draft && route.name==="project") return business.projects[draft] ??= { ...freshProject(), layout:key };
   const caseId=route.name==="project" && route.p.from?.startsWith("case-") && route.p.from.slice(5);
-  const source=cases.find(item=>item.audience==="both" && item.id===caseId);
+  const source=cases.find(item=>(item.audience==="both"||segment==="developer") && item.id===caseId);
   if (!source) return business.projects[key] ??= freshProject();
   const room=caseRoom(source.id);
   return business.projects[key+":"+source.id] ??= {
     ...freshProject(), caseId:source.id, caseRoom:room, caseOptions:{ ...business.options[source.id] },
+    caseSeed:developerCaseRows(source,business).map(row=>[row.base,row.qty]),
     selectedRooms:layouts[key].groups[room] ? [room] : [],
   };
 }
+const projectKey = id => /^[a-f0-9-]{36}$/i.test(route.p.draft ?? "") ? route.p.draft : route.p.from?.startsWith("case-") ? id+":"+route.p.from.slice(5) : id;
+const projectColor = (project,segment) => project.color ?? state.b2b[segment].color;
+const roomChanges = (project,create=false) => {
+  if (!project.intake) return project.changes;
+  const key=sourceKey(project);
+  if (!create) return project.sheetChanges?.[key] ?? {};
+  project.sheetChanges ??= {};
+  return project.sheetChanges[key] ??= {};
+};
 function syncProjectRoute() {
   if (route.name!=="project" || !Object.hasOwn(projectTasks,route.p.variant)) return;
   const project=projectFor();
@@ -90,6 +107,9 @@ function parseRoute() {
 let route = parseRoute();
 let sceneRun = null;
 let mapRun = null;
+let manualReaction = null;
+let robotTimer;
+let activeRobot;
 let voiceOpen = false;
 let lastRoute = "";
 const scrollPositions = new Map();
@@ -137,6 +157,11 @@ const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const timeline = new ScenarioPlayer({ reduce:reduced });
 function stop() {
   timeline.stop();
+  clearTimeout(robotTimer);
+  if (activeRobot) put(activeRobot.scope,activeRobot.unit,false);
+  activeRobot=null;
+  if (sceneRun) for (const unit of sceneRun.units.filter(d=>d.kind==="robot")) put(sceneRun.scope,unit,false);
+  manualReaction = null;
   sceneRun = null;
   mapRun = null;
   window.speechSynthesis?.cancel();
@@ -309,15 +334,24 @@ function run(context, scenario, voice, trigger = "") {
   applyFrame(payload,program.seed);
   if (voice) reply("Включаю сценарий");
   track(repeated?"scenario_repeat":"scenario_start",{ id:scenario.id, room, segment, voice });
-  timeline.start([program.event,...program.frames,{ text:program.result,changes:{} }], (step,index) => {
+  const steps = [program.event,...program.frames,{ text:program.result,changes:{} }].map(step=>{
+    const roles = Object.keys(step.changes);
+    const hold = step.changes.robot===true ? 4550 : roles.includes("curtain") ? 1700 :
+      roles.includes("radiator") ? 2520 : roles.includes("$valveMoving") ? 1550 :
+      roles.includes("leak") || roles.includes("$water") ? 1450 : 1130;
+    return { ...step, hold };
+  });
+  timeline.start(steps, (step,index) => {
     const affected = applyFrame(payload,step.changes,true);
     const message = step.text.replace("{door}",doorState?"открыта":"закрыта");
-    sceneRun = { ...sceneRun, phase:step.phase, message, index, affected };
+    sceneRun = { ...sceneRun, phase:step.phase, message, index, affected,
+      anchor:affected[0] ?? sceneRun.anchor, statusDelay:Object.hasOwn(step.changes,"radiator") ? 1.9 : .34,
+    };
     if (step.phase==="done") {
       track("scenario_complete",{ id:scenario.id, room, segment });
       save();
     }
-    render();
+    render(true);
   });
 }
 function toggleDevice(context, device) {
@@ -329,11 +363,21 @@ function toggleDevice(context, device) {
   if (story) return run(context,story,false,id);
   stop();
   put(context.scope,device,next);
+  manualReaction = {scope:context.scope, anchor:id, message:next&&kind==="robot" ? "Началась уборка" : stateLabel(kind,next)};
+  if (kind==="robot" && next) {
+    activeRobot={scope:context.scope,unit:device};
+    robotTimer=setTimeout(()=>{
+      activeRobot=null;
+      put(context.scope,device,false);
+      manualReaction={scope:context.scope,anchor:id,message:"Робот вернулся на базу"};
+      updateState(true);
+    },4600);
+  }
   const controls=controlValues(context.scope);
   if (kind==="valve") controls.$water=false;
   if (["valve","water","door","motion"].includes(kind)) delete controls.$note;
   if (kind==="speaker" && next) { prepareAudio(); playCue(); }
-  return updateState();
+  return updateState(true);
 }
 function roomContext(room, level, rows, opts = {}) {
   const units = instances(opts.demoRows ?? rows);
@@ -341,8 +385,9 @@ function roomContext(room, level, rows, opts = {}) {
   const source = opts.source || "room";
   const scope = scopeFor(opts.segment,opts.scopePlan || opts.plan,room);
   const settings = state.simulation[scope] ?? {};
-  const scenes = resolveScenes(room,rows,{
-    mode:source==="room"?"customer":source, level: level||"max", plan:opts.plan,
+  const mixed=source==="project" && visualRoom==="kitchen_living";
+  const scenes = resolveScenes(mixed?"kitchen_living":room,rows,{
+    mode:mixed?"layout":source==="room"?"customer":source, level: level||"max", plan:mixed?"studio":opts.plan,
     variant:opts.variant, type:opts.type, settings,
   });
   if (source==="case") {
@@ -383,7 +428,7 @@ function stage(context, chosen) {
   const heating = devicePosition(context.type,{ kind:"heat",index:0 }) ?? [78,68];
   const smoke = vals("humidifier").some(v=>v>35);
   const color = lighting.length ? state.controls[scope]?.[lighting[0].id+":accent"] || "amber" : "amber";
-  const effectColors = { amber:"#ffc071", mint:"#74efb3", purple:"#c1a2ff", snow:"#f2f5f8", red:"#ff415c" };
+  const effectColors = { amber:"#ffc071", mint:"#74efb3", purple:"#c1a2ff", snow:"#ebf5ff", red:"#ff415c", sunset:"#ff8b57" };
   const secondary = !controls.$fan && units.some(d=>d.kind==="switch" && controls[d.id+":secondary"]);
   const strip = lighting.some(d=>d.kind==="strip" && currentValue(scope,d));
   const classList = [!ordinary && units.some(d=>d.kind==="switch")?"dim":"",glow?"glow":"",warm?"warm":"",water?"wet":"",valveClosed?"closed-water":"",
@@ -392,7 +437,8 @@ function stage(context, chosen) {
     vals("kettle").some(v=>v>25)?"boiling":"",smoke?"mist":"",vals("floor").some(v=>v>23)?"floor-warm":"",
     vals("door").includes(true)?"door-open":"",vals("motion").includes(true)?"motion-now":"",
     strip?"strip-on":"",secondary?"secondary-on":"",controls.$fan?"fan-on":"",controls.$valveMoving?"valve-moving":"",
-    controls.$window?"window-active":"",color==="red"&&strip?"red-alert":""].join(" ");
+    controls.$window?"window-active":"",color==="red"&&strip?"red-alert":"",
+    vals("curtain").length?"has-curtain":"",vals("robot").length?"has-robot":""].join(" ");
   const marker = unit => {
     const point = devicePosition(context.type,unit);
     if (!point) return "";
@@ -405,23 +451,36 @@ function stage(context, chosen) {
       { unit:unit.id }, "scene-pin"+(live?" chosen":"")+(pulse?" pulse":"")+(muted?" neutral":"")+(unit.partner?" partner-pin":""),
       'aria-label="'+label+'" aria-pressed="'+live+'" style="--x:'+x+'%;--y:'+y+'%"');
   };
-  const focus = chosen && currentValue(scope, chosen);
   const thermostat = units.find(d=>d.kind==="heat");
   const temperature = vals("climate").find(v=>v<36);
-  const text = controls.$doorRead ? "Входная дверь "+(vals("door").includes(true)?"открыта":"закрыта")
-    : water ? (valveClosed?"Краны закрыты":controls.$valveMoving?"Краны закрываются":"Обнаружена вода")
-    : controls.$fan ? "Вытяжка работает · "+(vals("climate")[0] ?? 75)+"% влажности"
-    : play && controls.$target ? (temperature && thermostat ? temperature+" °C · клапан "+currentValue(scope,thermostat)+"%" : "Цель "+controls.$target+" °C")
-    : play?.affected.some(id=>units.some(d=>d.id===id && d.partner)) ? play.message
-    : (play?.phase==="action" && play.affected.length ? play.message : controls.$note) || (chosen ? (chosen.component?"Датчик СЗОП":deviceInfo[chosen.kind][0])+" · "+stateLabel(chosen.kind,focus) : "");
+  const message = play ?? (manualReaction?.scope===scope ? manualReaction : null);
+  const focus = units.find(unit=>unit.id===message?.anchor) ?? chosen;
+  const targetTemp = controls.$target ?? (thermostat ? controls[thermostat.id+":target"] : null);
+  const text = focus?.kind==="heat" && targetTemp && temperature ? "Сейчас "+temperature+" °C · нагрев до "+targetTemp+" °C"
+    : valveClosed ? "Краны закрыты · поток остановлен"
+    : message?.message ?? (focus ? stateLabel(focus.kind,currentValue(scope,focus)) : controls.$note ?? "");
+  const point = focus && devicePosition(context.type,focus);
+  const [noticeX,noticeY] = point ? [point[0]<50?point[0]+16:point[0]-16,point[1]<24?point[1]+13:point[1]-12] : [28,18];
+  const noticeHtml = state.showSceneLabels && text ? '<div class="stage-notice-wrap" role="status"><div class="stage-notice" style="--notice-x:'+noticeX+
+    '%;--notice-y:'+noticeY+'%;--notice-delay:'+(message?.statusDelay ?? .26)+'s"><small>'+esc(focus?.component?"Датчик СЗОП":focus?deviceInfo[focus.kind][0]:play?.scene.name ?? "")+
+    '</small>'+esc(text)+'</div></div>' : "";
+  const stripUnit=lighting.find(d=>d.kind==="strip");
+  const lampUnit=lighting.find(d=>["lamp","night"].includes(d.kind));
+  const artRoom=context.type==="kitchen_living"?context.type:roomType(context.type);
+  const art=curtainsGeometry(artRoom,vals("curtain")[0] ?? 100);
+  const lightColor = unit => effectColors[controls[unit?.id+":accent"]] ?? effectColors.amber;
+  const artStyle = '--ceiling:'+(ordinary || !units.some(d=>["switch","relay"].includes(d.kind)) ? 1 : 0)+
+    ';--strip-strength:'+(stripUnit ? currentValue(scope,stripUnit)/100 : 0)+';--strip-color:'+lightColor(stripUnit)+
+    ';--lamp-strength:'+(lampUnit ? currentValue(scope,lampUnit)/100 : 0)+';--lamp-color:'+lightColor(lampUnit)+
+    ';--opening:'+art.progress+';--cloth-x:'+art.x+'%;--cloth-top:'+art.top+'%;--cloth-bottom:'+art.bottom+
+    '%;--cloth-near:'+art.near+'%;--cloth-ceiling:'+art.ceilingNear+'%;--cloth-floor:'+art.floorNear+'%;';
   const ratio = roomType(context.type)==="kitchen"?"640/572":["living","utility"].includes(roomType(context.type))?"4/3":"589/440";
-  return '<div class="scene-image '+classList+'" data-phase="'+phase+'" data-scope="'+esc(scope)+'" style="--scene-ratio:'+ratio+';--strength:'+(glow/100)+';--light:'+effectColors[color]+';--window:'+(controls.$window ?? 0)+';--leak-x:'+leak[0]+'%;--leak-y:'+leak[1]+'%;--heat-x:'+heating[0]+'%;--heat-y:'+heating[1]+'%">'+
-    image(context.type)+'<div class="effect lighting"></div><div class="effect strip"></div><div class="effect puddle"></div><div class="effect heat"></div>'+
-    '<div class="effect floor"></div><div class="effect curtains"></div><div class="effect vacuum"></div><div class="effect steam"></div><div class="effect humid"></div>'+
+  return '<div class="scene-image interior '+classList+'" data-room-art="'+esc(artRoom)+'" data-phase="'+phase+'" data-scope="'+esc(scope)+'" style="'+artStyle+'--scene-ratio:'+ratio+';--strength:'+(glow/100)+';--light:'+effectColors[color]+';--window:'+(controls.$window ?? 0)+';--leak-x:'+leak[0]+'%;--leak-y:'+leak[1]+'%;--heat-x:'+heating[0]+'%;--heat-y:'+heating[1]+'%">'+
+    image(context.type)+interiorObjects(artRoom)+'<div class="effect heat"></div>'+
+    '<div class="effect floor"></div><div class="effect steam"></div><div class="effect humid"></div>'+
     '<div class="effect window-light"></div><div class="effect secondary-light"></div><div class="effect fan"></div><div class="effect media-screen"></div>'+
     '<div class="effect door"></div><div class="effect motion"></div><div class="effect audio"><i></i><i></i><i></i></div><div class="effect appliance"></div>'+
-    '<div class="scene-pins">'+units.map(marker).join("")+'</div>'+
-    (text?'<span class="image-caption"><span class="signal-dot"></span> '+esc(text)+'</span>':"")+'</div>';
+    '<div class="scene-pins">'+units.map(marker).join("")+'</div>'+noticeHtml+'</div>';
 }
 function inventory(context, roomLink = false) {
   const { units, scope, allowed } = context;
@@ -483,6 +542,10 @@ function devicePanel(context, selected) {
   if (["strip","lamp","night"].includes(kind)) {
     controls += '<div class="mini-colors" aria-label="Оттенок света">'+Object.entries({ amber:"Тёплый",mint:"Мятный",purple:"Сиреневый",snow:"Белый" })
       .map(([v,label]) => chip(label,(state.controls[context.scope]?.[id+":accent"] ?? "amber")===v,"accent",{ unit:id,value:v })).join("")+'</div>';
+    controls += chip("Закат",state.controls[context.scope]?.[id+":accent"]==="sunset","accent",{unit:id,value:"sunset"});
+  }
+  if (kind==="curtain") {
+    controls += '<div class="mini-colors">'+[0,50,100].map(value=>chip(value+"%",actual===value,"set-curtain",{unit:id,value})).join("")+'</div>';
   }
   const connected = context.scenes.filter(s=>s.requires ? s.requires.some(role=>matchesRole(selected,role)) : s.required.includes(kind));
   const included = context.allowed && !context.allowed.has(id) ? '<p class="mini-note">Не входит в выбранный набор. Управление доступно для демонстрации.</p>' : "";
@@ -492,25 +555,27 @@ function devicePanel(context, selected) {
     (selected.partner?'<p class="mini-note">'+partnerLabel+'</p>':included)+controls+
     (connected.length && !included?'<h4>Запустить этим устройством</h4><div class="short-actions">'+connected.map(s=>btn(esc(s.name),"device-run",{ id:s.id,unit:id },"chip")).join("")+'</div>':"")+'</div>';
 }
-function phone(context, active) {
+function phone(context, active, selected) {
   if (!voiceOpen) return "";
-  return '<section class="phone" aria-label="Демонстрация приложения Салют"><div class="phone-top"><div><i></i><b>Салют</b></div>'+
-    btn("Закрыть","voice-toggle",{},"text-link")+'</div><small>Умный дом · '+esc(context.name)+'</small><h3>Управление комнатой</h3>'+
+  const categories = [...new Set(context.scenes.map(s=>s.category))];
+  return '<section class="phone" aria-label="Демонстрация приложения Салют"><div class="phone-glass">'+
+    '<div class="phone-system" aria-hidden="true"><span>9:41</span><i></i><span>▮▮ ◒</span></div><div class="phone-top"><div><i></i><b>Салют</b></div>'+
+    btn("Закрыть","voice-toggle",{},"text-link")+'</div><small>Умный дом</small><h3>'+esc(context.name)+'</h3>'+
     (active && context.units.some(d=>d.kind==="speaker" && (!context.allowed||context.allowed.has(d.id)))
       ?btn("«Салют, "+esc(active.name.toLowerCase())+"»","voice",{ id:active.id },"button primary"):"")+
     '<p class="voice-feedback" aria-live="polite">'+(sceneRun?.voice && sceneRun?.scope===context.scope ? "Салют: включаю сценарий «"+esc(sceneRun.scene.name)+"»." : "Демонстрация голосовой команды")+'</p>'+
-    '<div class="phone-stories">'+context.scenes.filter(s=>!s.partner && s!==active).slice(0,3).map(s=>btn(esc(s.name),"scene",{id:s.id},"chip")).join("")+'</div>'+
+    '<div class="phone-stories">'+categories.map(category=>'<details><summary>'+esc(storyTasks[category]||"Сценарии")+'</summary>'+
+      '<div>'+context.scenes.filter(s=>s.category===category).map(s=>btn(esc(s.name),"scene",{id:s.id},"chip")).join("")+'</div></details>').join("")+'</div>'+
     (state.controls[context.scope]?.$note?'<p class="phone-alert" role="status">'+esc(state.controls[context.scope].$note)+'</p>':"")+
+    (selected?'<div class="phone-device-control">'+devicePanel(context,selected)+'</div>':"")+'<h4>Устройства</h4>'+
     '<div class="phone-devices">'+context.units.filter(d=>!d.component && (d.partner||!context.allowed||context.allowed.has(d.id))).map(d=>btn('<b>'+esc(deviceInfo[d.kind][0])+'</b><span>'+esc(stateLabel(d.kind,currentValue(context.scope,d)))+(d.partner?" · Партнёрское":"")+'</span>',
-      "phone-device",{unit:d.id},"phone-device")).join("")+'</div></section>';
+      "phone-device",{unit:d.id},"phone-device")).join("")+'</div><div class="phone-home-bar" aria-hidden="true"></div></div></section>';
 }
 function scenePanel(context, active, chosen) {
   if (chosen) return devicePanel(context,chosen);
   if (!active) return '<p class="muted">Выберите устройство, чтобы управлять им вручную.</p>';
   const play = sceneRun?.scope === context.scope && sceneRun.scene.id===active.id ? sceneRun : null;
   const phase = play?.phase ?? "idle";
-  const preview = active.requires ? scenarioFrames(active).frames[0]?.text : active.action;
-  const steps = [["event","Событие",active.event],["action","Устройства",preview],["done","Результат",active.result]];
   const note = active.requires ? conditions(active,context.rows,context.settings.hub) : condition(active,context.rows);
   const sourceRows = active.requires ? buyRows(active,context.rows) : [];
   const selectedKey = context.room+":"+active.id;
@@ -520,8 +585,7 @@ function scenePanel(context, active, chosen) {
   const url = segment ? context.source==="case" ? "" : path(context.source,route.id,{ ...route.p, interior:"", room:context.room, unit:focus?.id }) :
     path("tour","",{ room:context.room, level:context.level, scene:active.id, unit:focus?.id });
   return eyebrow(esc(storyCategory(active)))+'<h2>'+esc(active.name)+'</h2>'+
-    '<ol class="phase-list" aria-live="polite">'+steps.map(([key,label,text],i)=>
-      '<li class="'+(phase===key?"is-current":steps.findIndex(s=>s[0]===phase)>i?"is-done":"")+'"><span class="phase-dot"></span><div><small>'+label+'</small><b>'+esc(phase===key?play.message:text)+'</b></div></li>').join("")+'</ol>'+
+    '<p class="muted">'+esc(active.result)+'</p>'+
     (active.partners?.length?'<div class="companion-note">'+active.partners.map(p=>'<div><small>'+partnerLabel+'</small><b>'+esc(deviceInfo[p.type][0])+'</b><p>'+esc(p.text)+'</p></div>').join("")+'</div>':"")+
     (note?'<p class="mini-note">'+esc(note)+'</p>':"")+
     '<div class="action-row">'+btn(phase==="idle"?"Запустить":phase==="done"?"Повторить":"Запустить заново","run",{ id:active.id },"button primary")+
@@ -534,8 +598,9 @@ function sceneWorkspace(context) {
   const active = chooseScene(context);
   const chosen = context.units.find(d=>d.id===route.p.unit);
   const contexts = context.selectable ? (context.level ? levels[context.level] : "Свободная демонстрация · Максимум") : "Демонстрация оборудования";
-  const featured = [...context.scenes.filter(s=>s.featured),...context.scenes.filter(s=>!s.featured)].slice(0,2);
-  const more = context.scenes.filter(s=>!featured.includes(s));
+  const categories=[...new Set(context.scenes.map(s=>s.category))];
+  const category=categories.includes(route.p.category) ? route.p.category : active?.category ?? categories[0];
+  const visibleScenes=context.scenes.filter(s=>s.category===category);
   const choice = s=>btn('<span>'+esc(s.name)+'</span><small>'+esc(storyCategory(s))+(s.partners?.length?" · с партнёрским эффектом":"")+'</small>',
     "scene",{ id:s.id },"story-choice"+(active?.id===s.id&&!chosen?" on":""),'aria-pressed="'+(active?.id===s.id&&!chosen)+'"');
   const settings = [
@@ -546,11 +611,12 @@ function sceneWorkspace(context) {
   return '<div class="scene-layout"><section class="scene-main"><div class="scene-head"><div>'+eyebrow(esc(contexts))+
     '<h1>'+esc(context.name)+'</h1></div><div class="action-row">'+btn("Приложение «Салют»","voice-toggle",{},"button")+
     (!context.segment ? toggler(state.color) : "")+'</div></div>'+
-    stage(context,chosen)+'<div class="scene-below">'+inventory(context)+'</div></section>'+
-    '<aside class="scene-sidebar">'+(voiceOpen?phone(context,active)+(chosen?devicePanel(context,chosen):
-      (sceneRun?.scope===context.scope && sceneRun.phase==="done"?'<p class="mini-note">'+esc(sceneRun.scene.result)+'</p>':"")):scenePanel(context,active,chosen))+
-    (featured.length?'<div class="story-choices featured-stories" aria-label="Главные сценарии">'+featured.map(choice).join("")+'</div>':"")+
-    (more.length?'<details class="disclosure"><summary>Ещё сценарии <span>'+more.length+'</span></summary><div class="story-choices">'+more.map(choice).join("")+'</div></details>':"")+
+    stage(context,chosen)+'<div class="scene-below"><div class="scene-tools">'+
+    chip("Подписи в кадре",state.showSceneLabels,"scene-labels")+'</div>'+inventory(context)+'</div></section>'+
+    '<aside class="scene-sidebar">'+(voiceOpen?phone(context,active,chosen):scenePanel(context,active,chosen))+
+    (categories.length?'<section class="room-stories" aria-label="Сценарии комнаты"><div class="pills" role="group" aria-label="Категории сценариев">'+
+      categories.map(key=>chip(esc(storyTasks[key] ?? "Умный дом"),key===category,"scene-category",{id:key})).join("")+'</div>'+
+      '<div class="story-choices">'+visibleScenes.map(choice).join("")+'</div></section>':"")+
     (settings.length?'<details class="disclosure"><summary>Условия демонстрации</summary><div class="pills">'+
       settings.map(([id,label])=>chip(label,Boolean(context.settings[id]),"scenario-setting",{id})).join("")+'</div></details>':"")+
     (context.selectable?'<section class="room-kit">'+disclosures(context.rows)+
@@ -642,32 +708,25 @@ function cart(checkout = false) {
 function palettePins(planId, names, mapRows, chosen, active, opts = {}) {
   const art = renderPlan(planId,chosen,opts.flat,opts.highlights);
   const play = mapRun?.scope===activeMap?.scope ? mapRun : null;
+  const selectable = opts.flat ? [] : mapRows.filter(d=>d.room===chosen ||
+    (active?.has(d.id) ?? true) && d.index===0 && ["switch","strip","water","valve","heat"].includes(d.kind));
   const roomLinks = Object.keys(geometry[planId]).map(room => {
-    const [x,y] = art.point(room,.52,.56,opts.flat?0:.18);
+    const [x,y] = art.point(room,.51,opts.flat?.56:.86,0);
     const stack = mapRows.filter(d=>d.room===room);
     const enabled = stack.filter(d=>!active || active.has(d.id));
-    const availableGroups = [...new Set(stack.map(pinGroup))];
     const linkTo = opts.href(room);
     const pulse=play?.units.some(unit=>unit.room===room) || play?.from?.room===room;
     return '<div class="map-pin-group '+(chosen===room?"chosen":"")+(!opts.flat&&!enabled.length?" neutral":"")+(pulse?" signal-room":"")+'" data-room="'+room+'" style="--x:'+x+'%;--y:'+y+'%">'+
-      link(esc(roomName(room,names)),linkTo,"map-room")+
-      (opts.flat?"":'<div class="map-parts">'+availableGroups.map(group=>{
-        const devices = stack.filter(d=>pinGroup(d)===group);
-        const on = devices.filter(d=>!active || active.has(d.id));
-        const chosenPin = devices.find(d=>d.id===route.p.unit);
-        const device=chosenPin || on[0] || devices[0];
-        const name={light:"Свет",climate:"Климат",safety:"Безопасность",controls:"Управление"}[group];
-        const unitValue = currentValue(scopeFor(opts.segment,opts.plan,room),device);
-        const status = on.length ? stateLabel(device.kind,unitValue) : "Не входит в выбранный набор";
-        return '<a href="'+esc((opts.deviceHref ?? opts.href)(room,device.id))+'" class="map-part '+group+(on.length?"":" neutral")+
-          (chosenPin?" pin-active":"")+'" title="'+esc(name+" · "+status)+'" aria-label="'+esc(roomName(room,names)+" · "+name+" · "+status)+'">'+
-          ({light:"✺",climate:"◒",safety:"◈",controls:"◉"}[group])+devices.length+'</a>';
-      }).join("")+'</div>')+'</div>';
+      link(esc(roomName(room,names)),linkTo,"map-room")+'</div>';
   }).join("");
-  const coords = mapRows.filter(d=>(d.xy || route.p.unit===d.id) && d.room===chosen).map(d=>{
+  const coords = selectable.map(d=>{
     const [fx,fy] = d.xy ?? planMarkerPosition(d);
     const [x,y] = art.point(d.room,fx,fy,.05);
-    return '<a class="map-device-pin" href="'+esc((opts.deviceHref ?? opts.href)(d.room,d.id))+'" title="'+esc(deviceInfo[d.kind][0])+'" style="--x:'+x+'%;--y:'+y+'%">'+productImage(d)+'</a>';
+    const off=active && !active.has(d.id) && !d.partner;
+    const value=currentValue(scopeFor(opts.segment,opts.plan,d.room),d);
+    const label=roomName(d.room,names)+" · "+deviceInfo[d.kind][0]+" · "+(d.partner?partnerLabel:off?"Вне комплекта":stateLabel(d.kind,value));
+    return '<a class="map-device-pin'+(off?" neutral":"")+(route.p.unit===d.id?" selected":"")+'" href="'+esc(opts.href(d.room,d.id))+
+      '" aria-label="'+esc(label)+'" title="'+esc(label)+'" style="--x:'+x+'%;--y:'+y+'%">'+productImage(d)+'</a>';
   }).join("");
   const anchor = d=>art.point(d.room,...(d.xy ?? planMarkerPosition(d)),.15);
   const lines=play?.from ? play.units.filter(unit=>unit.room!==play.from.room).map(unit=>{
@@ -678,14 +737,53 @@ function palettePins(planId, names, mapRows, chosen, active, opts = {}) {
     const [x,y]=anchor(d);
     return '<span class="map-effect" style="--x:'+x+'%;--y:'+y+'%">'+productImage(d)+'</span>';
   }).join("") ?? "";
-  return '<div class="map-visual '+(opts.flat?"flat":"")+'" style="--plan-ratio:'+art.width+'/'+art.height+'">'+art.markup+
-    (lines?'<svg class="map-signals" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'+lines+'</svg>':"")+roomLinks+coords+effects+'</div>';
+  const roomsFx=opts.flat?"":Object.keys(geometry[planId]).map(room=>{
+    const [left,top]=art.point(room,0,0),[right,bottom]=art.point(room,1,1);
+    return planRoomState(room,mapRows.filter(d=>d.room===room&&(!active||active.has(d.id))),scopeFor(opts.segment,opts.plan,room),
+      [Number(left),Number(top),Number(right)-Number(left),Number(bottom)-Number(top)]);
+  }).join("");
+  const roomPlay=sceneRun && sceneRun.scope===activeContext?.scope ? sceneRun : null;
+  const message=play?.text || roomPlay?.message || (manualReaction?.scope===activeContext?.scope?manualReaction?.message:null);
+  return '<div class="map-visual '+(opts.flat?"flat":"")+'" style="--plan-ratio:'+art.width+'/'+art.height+'">'+art.markup+roomsFx+
+    (lines?'<svg class="map-signals" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'+lines+'</svg>':"")+roomLinks+coords+effects+
+    (message&&state.showSceneLabels?'<span class="map-scene-notice" role="status">'+esc(message)+'</span>':"")+'</div>';
+}
+function planRoomState(room,units,scope,box) {
+  const controls=state.controls[scope] ?? {};
+  const lights=units.filter(d=>d.kind==="switch");
+  const dim=lights.length && !lights.some(d=>currentValue(scope,d));
+  const bulb=units.find(d=>["lamp","strip","night"].includes(d.kind) && currentValue(scope,d)>0);
+  const wet=controls.$water || units.some(d=>d.kind==="water" && currentValue(scope,d));
+  const valve=units.some(d=>d.kind==="valve" && currentValue(scope,d));
+  const heating=units.some(d=>d.kind==="heat" && currentValue(scope,d)>50 || d.kind==="floor" && currentValue(scope,d)>23);
+  const window=controls[room+":partner:curtain"];
+  const covered=window==null?0:100-window;
+  const hue = {snow:"#edfaff",purple:"#b890ff",mint:"#7eedb9",red:"#f44e59",sunset:"#ff7b48"}[controls[bulb?.id+":accent"]]??"#ffcc85";
+  return '<div class="plan-room-fx'+(dim?" dim":"")+(bulb?" lit":"")+(wet?" wet":"")+(valve?" stopped":"")+
+    (heating?" warm":"")+'" aria-hidden="true" style="left:'+box[0]+'%;top:'+box[1]+'%;width:'+box[2]+'%;height:'+box[3]+'%;--plan-light:'+hue+
+    ';--plan-curtain:'+covered+'%"><i></i><b></b><em>✓</em><span></span></div>';
+}
+function mapControls(context) {
+  if (!context) return "";
+  const choice=context.units.find(unit=>unit.id===route.p.unit);
+  if (choice) {
+    const xy=choice.xy ?? planMarkerPosition(choice);
+    const adjust=route.name==="project" && choice.sku && context.allowed?.has(choice.id) ?
+      '<div class="point-editor"><h4>Положение этой точки</h4>'+["По ширине","По глубине"].map((label,i)=>
+        '<label>'+label+'<input type="range" min="5" max="95" step="5" aria-label="'+label+'" value="'+Math.round(xy[i]*100)+
+        '" data-change="device-point"'+attrs({axis:i,unit:choice.id})+'></label>').join("")+'</div>' : "";
+    return devicePanel(context,choice)+adjust;
+  }
+  if (!context.scenes.length) return "";
+  return '<details class="disclosure" open><summary>Сценарии комнаты</summary><div class="story-choices">'+
+    context.scenes.map(s=>btn(esc(s.name),"run",{id:s.id},"story-choice")).join("")+'</div></details>';
 }
 function planMarkerPosition(d) {
   const type=d.kind;
   const base={
     switch:[.18,.78], relay:[.22,.78], door:[.28,.86], motion:[.79,.17], water:[.62,.73], valve:[.8,.61],
-    heat:[.38,.19], floor:[.11,.55], climate:[.68,.24], socket:[.81,.42], strip:[.55,.1], lamp:[.54,.45],
+    heat:[.38,.13], floor:[.11,.55], climate:[.68,.24], socket:[.81,.42], strip:[.55,.1], lamp:[.54,.45],
+    curtain:[.78,.1],robot:[.22,.71],kettle:[.67,.21],humidifier:[.74,.59],
   }[type] || [.38,.58];
   return {
     "У входа":[.16,.78],"На полу в мокрой зоне":[.51,.78],"На внутренней стене":[.7,.15],"У радиатора":[.35,.12],"Вне кадра":[.81,.65],
@@ -762,6 +860,8 @@ function tour() {
   const available = instances(demoRows);
   const active = level ? new Set(instances(activeRows).map(d=>d.id)) : null;
   const detail = kitRows(room,picked(room) || "max",state.color);
+  activeContext=roomContext(room,level?picked(room)||"":"",level?activeRows.filter(row=>row.room===room):detail,{selectable:false});
+  available.push(...activeContext.units.filter(unit=>unit.partner));
   setMapContext("demo",activeRows);
   const href = (id, unit) => path("tour","",{ room:id,anchor,level,unit,scene:route.p.scene });
   const deviceHref = (id,unit) => path("room",id,{ level:level?picked(id):"",unit,scene:id===room?route.p.scene:"" });
@@ -771,9 +871,9 @@ function tour() {
     '<div class="scene-layout"><div class="surface map-panel">'+palettePins("demo",{},available,room,active,{href,deviceHref})+'</div>'+
     '<aside class="scene-sidebar">'+eyebrow(level?levels[level]:"Свободная демонстрация")+'<h2>'+esc(roomName(room))+'</h2>'+
     '<p class="muted">'+esc(rooms[room].pitch)+'</p>'+price(total(detail))+
-    link("Открыть интерьер",target(route.p.unit),"button primary")+mapStoryPanel(activeMap,deviceHref)+
-    '<div class="map-room-devices">'+instances(detail).map(d=>link(productImage(d)+'<span><b>'+deviceInfo[d.kind][0]+
-      (d.index?' '+(d.index+1):"")+'</b><small>'+esc(stateLabel(d.kind,currentValue(scopeFor("","",room),d)))+'</small></span>',target(d.id),
+    link("Открыть комнату",target(route.p.unit),"button primary")+mapControls(activeContext)+mapStoryPanel(activeMap,deviceHref)+
+    '<div class="map-room-devices">'+activeContext.units.map(d=>link(productImage(d)+'<span><b>'+deviceInfo[d.kind][0]+
+      (d.index?' '+(d.index+1):"")+'</b><small>'+esc(stateLabel(d.kind,currentValue(scopeFor("","",room),d)))+(d.partner?" · Вне комплекта и расчёта":"")+'</small></span>',href(room,d.id),
       "device-row"+(route.p.unit===d.id?" on":""))).join("")+'</div></aside></div></div>';
 }
 
@@ -830,9 +930,12 @@ function sectorScreen() {
       '<article class="plan-card"><div class="plan-thumb">'+renderPlan(id).markup+'</div><div class="plan-card-body"><small>'+area+'</small><h2>'+name+'</h2><p>'+esc(featureText[id])+'</p>'+
       price(total(planRows(id,"max",color)))+'<small>Максимальная комплектация</small>'+
       link("Открыть квартиру",path("layout",id,{segment}),"button primary")+'</div></article>').join("")+'</div>'+
-    (segment==="repair"?'<section class="project-strip"><div><h2>Подобрать под проект</h2><p>Уточните задачи, зоны воды и оборудование по комнатам.</p>'+link("Перейти к подбору",path("project","two",{segment}),"button")+'</div>'+
-      '<div><h2>Загрузить свою планировку с ИИ</h2><p>Демонстрация на подготовленном примере 2-комнатной квартиры.</p>'+
-      link("Попробовать на примере",path("recognize","two",{segment}),"button primary")+'</div></section>':"")+
+    '<section class="project-strip"><div><h2>Подбор по своему плану</h2><p>Откройте PDF, JPG или PNG, уточните помещения и получите состав.</p>'+
+    link("Открыть редактор проекта",path("project","two",{segment}),"button primary")+'</div><div><h2>Работа с расчётами</h2><p>'+
+    (segment==="developer"?"Соберите группы квартир и выгрузите общий Excel.":"Уточните оборудование и подготовьте Excel для сметы.")+'</p>'+
+    link("B2B-корзина",path("b2b-cart","",{segment}),"button")+
+    (segment==="repair"?link("Посмотреть размеченный пример",path("recognize","two",{segment,step:"review"}),"text-link"):"")+'</div></section>'+
+    projectEntries(segment)+
     '<section class="pad-top"><h2>Готовые решения для комнат</h2><div class="grid three">'+roomsCases.map(c=>libraryCard(c,segment,color)).join("")+'</div></section>'+
     (otherCases.length?'<section class="pad-top"><h2>Решения для всей квартиры</h2><div class="grid three">'+otherCases.filter(c=>!c.id.startsWith("module_")).map(c=>libraryCard(c,segment,color)).join("")+
       '</div><h2 class="pad-top">Дополнительные модули</h2><div class="grid four">'+otherCases.filter(c=>c.id.startsWith("module_")).map(c=>libraryCard(c,segment,color)).join("")+'</div></section>':"")+'</div>';
@@ -864,8 +967,8 @@ function layoutScreen() {
   const context=roomContext(selectedRoom,null,rows.filter(row=>row.room===selectedRoom),{
     segment,plan:id,names,variant,selectable:false,allowed,source:"layout",demoRows:roomRows,
   });
-  if (route.p.interior==="1") activeContext=context;
-  else setMapContext(id,rows,{ segment,names });
+  activeContext=context;
+  if (route.p.interior!=="1") setMapContext(id,rows,{ segment,names });
   const label=planLabels[id].join(" · ");
   const variantUrl = v => path("layout",id,{segment,variant:v,room:selectedRoom});
   return '<div class="wrap page">'+back(path("sector",segment))+
@@ -880,11 +983,12 @@ function layoutScreen() {
       mapStoryPanel(activeMap,room=>path("layout",id,{segment,variant,room,interior:"1"}))+
       '<hr><h3>'+esc(names[selectedRoom])+'</h3>'+
       link("Управлять в интерьере",path("layout",id,{segment,variant,room:selectedRoom,interior:"1",unit:route.p.unit}),"button")+
+      mapControls(context)+
       '<div class="map-room-devices">'+instances(roomRows).map(d=>link(productImage(d)+'<span><b>'+deviceInfo[d.kind][0]+(d.index?" "+(d.index+1):"")+'</b><small>'+
         (allowed.has(d.id)?esc(stateLabel(d.kind,currentValue(context.scope,d))):"Не входит в выбранный набор")+'</small></span>',
         deviceHref(selectedRoom,d.id),"device-row"+(allowed.has(d.id)?"":" neutral")+(route.p.unit===d.id?" on":""))).join("")+'</div></aside></div>')+
     '<section class="pad-top"><div class="row heading-row"><h2>Состав по помещениям</h2>'+
-    (segment==="repair"?link("Подобрать под проект",path("project",id,{segment,variant}),"button"):"")+'</div>'+
+    link("Редактировать проект",path("project",id,{segment,variant}),"button")+'</div>'+
     (rows.length?groups(rows,names,room=>segment==="repair"?
       '<div class="inline-qty">'+rows.filter(r=>r.room===room).map(r=>'<label><span>'+esc(deviceInfo[r.kind][0])+'</span><input type="number" inputmode="numeric" min="0" max="30" data-change="layout-qty"'+attrs({ id:r.id,plan:id+":"+variant })+' value="'+r.qty+'"></label>').join("")+'</div>':""):'<p class="muted">В комплектации пока нет устройств.</p>')+'</section></div>';
 }
@@ -911,7 +1015,7 @@ function caseScreen() {
   const cabinet=hasProtection && route.p.zone==="utility";
   const demoRoom=cabinet?"utility":room;
   const demoRows=hasProtection ? rows.filter(d=>matchesRole(d,"szop")===cabinet) : rows;
-  const project = segment==="repair" && rows.length
+  const project = rows.length
     ? link("Подобрать под проект",path("project",room==="nursery"?"three":"two",{segment,room,from:"case-"+item.id}),"button")
     : "";
   activeContext=roomContext(demoRoom,null,demoRows,{segment,plan:"case-"+item.id,selectable:false,source:"case"});
@@ -930,126 +1034,270 @@ function caseScreen() {
     '</div>'+(item.qtyAssumption?'<p class="muted">'+esc(item.variableProducts?"Задайте количество для каждой позиции.":item.qtyAssumption)+'</p>':"")+disclosures(rows)+'</section></div>';
 }
 
-function projectRows(id, p, color) {
-  const built = planRows(id,p.variant,color);
-  const allRooms = Object.keys(layouts[id].groups);
-  const scope = p.selectedRooms.length ? p.selectedRooms : allRooms;
-  const rows = [];
-  for (const room of scope) {
-    const override = p.types[room];
-    if (p.caseId && room===p.caseRoom && !override) {
-      const seed=caseRows(p.caseId,color,p.caseOptions);
-      rows.push(...seed.filter(r=>p.variant==="max" || pinGroup(r)==="controls" ||
-        (p.variant.includes("light") && pinGroup(r)==="light") || (p.variant.includes("climate") && pinGroup(r)==="climate") ||
-        (p.variant.includes("safety") && pinGroup(r)==="safety")));
-      continue;
-    }
-    if (!override || override===roomType(room) || override==="utility") {
-      rows.push(...built.filter(row=>row.room===room));
-      continue;
-    }
-    const analogue = allRooms.find(id=>roomType(id)===override && id!==room);
-    if (analogue) {
-      rows.push(...built.filter(r=>r.room===analogue).map(r=>makeRow(room,r.base,r.qty,color)));
-    } else {
-      const full = kitRows(override,"max",color);
-      const include = {
-        max:["light","climate","safety","controls"], light:["light","controls"],
-        light_climate:["light","climate","controls"], safety:["safety","controls"], safety_light:["safety","light","controls"],
-      }[p.variant];
-      rows.push(...full.filter(r=>include.includes(pinGroup(r))).map(r=>makeRow(room,r.base,r.qty,color)));
-    }
-  }
-  return applyAdjustments(rows,p.changes,color).filter(r=>scope.includes(r.room));
+const productOptions=Object.entries(catalog).filter(([sku])=>baseSku(sku)===sku).map(([sku,item])=>[sku,item.title+" · "+sku]);
+function productAdd(room) {
+  return '<div class="project-add">'+select(productOptions,"",{role:"project-product"},"Выберите устройство")+
+    btn("Добавить устройство","add-project-sku",{room},"button soft")+'</div>';
 }
-function projectChoices(p, id, room) {
-  const rooms = Object.keys(layouts[id].groups);
-  const names = { ...layouts[id].groups, ...p.names };
+function projectChoices(p, id, room, segment) {
+  const names=namesFor(id,p);
+  const rooms=Object.keys(names);
   const selected = p.selectedRooms.length ? p.selectedRooms : rooms;
   return '<div class="surface option-panel"><h3>Задачи проекта</h3><div class="pills">'+["light","climate","safety"].map(k=>chip(tasks[k],p.tasks.includes(k),"project-task",{id:k})).join("")+'</div>'+
     '<h3>Помещения</h3><div class="pills">'+rooms.map(k=>chip(esc(names[k]),selected.includes(k),"project-room-toggle",{id:k})).join("")+'</div>'+
     '<div class="project-controls"><label>Бюджет <input type="number" min="5000" max="1500000" step="1000" value="'+p.budget+'" data-change="project-budget"></label>'+
-    '<label>Стадия ремонта '+select([["","Уточнить"],["rough","Черновая"],["finish","Чистовая"],["ready","Ремонт завершён"]],p.stage,{change:"project-stage"},"Стадия ремонта")+'</label>'+
+    (segment==="repair"?'<label>Стадия ремонта '+select([["","Уточнить"],["rough","Черновая"],["finish","Чистовая"],["ready","Ремонт завершён"]],p.stage,{change:"project-stage"},"Стадия ремонта")+'</label>':"")+
     '<label>Текущее помещение '+select(Object.entries(names),room,{change:"project-room"},"Текущее помещение")+'</label></div></div>';
 }
-function quantityEditor(rows, room, p, layout) {
+const zoneColors=["#57cba3","#fdc778","#92baec","#b8a1e8","#75c5cf","#efaa9f"];
+let intakeBusy = false;
+let currentOffer;
+function importedPlan(p, selected, units, href, names, scopePlan, segment) {
+  return '<div class="imported-plan" data-plan-preview="'+esc(sourceKey(p))+'"><img alt="Исходная планировка">'+
+    '<span class="plan-unavailable" role="status">Открываем исходник…</span>'+
+    Object.entries(regions(p)).map(([key,zone],i)=>{
+      const [x,y,w,h]=zone.box;
+      return '<a href="'+esc(href(key))+'" class="project-zone'+(key===selected?" chosen":"")+
+        '" style="left:'+x+'%;top:'+y+'%;width:'+w+'%;height:'+h+'%;--room-color:'+zoneColors[i%zoneColors.length]+'">'+esc(names[key])+'</a>';
+    }).join("")+Object.entries(regions(p)).map(([key,zone])=>
+      planRoomState(key,units.filter(unit=>unit.room===key),scopeFor(segment,scopePlan,key),zone.box)).join("")+
+    units.filter(unit=>unit.room===selected).map(unit=>{
+      const zone=regions(p)[unit.room];
+      const [fx,fy]=unit.xy ?? planMarkerPosition(unit);
+      const [x,y,w,h]=zone.box;
+      return '<a href="'+esc(href(unit.room,unit.id))+'" class="map-device-pin" aria-label="'+esc(deviceInfo[unit.kind][0])+
+        '" style="--x:'+(x+w*fx)+'%;--y:'+(y+h*fy)+'%">'+productImage(unit)+'</a>';
+    }).join("")+(state.showSceneLabels&&sceneRun?.message?'<span class="map-scene-notice" role="status">'+esc(sceneRun.message)+'</span>':"")+'</div>';
+}
+function documentControls(p, id, room) {
+  const meta=p.intake;
+  const zones=regions(p);
+  const picked=zones?.[room];
+  const choices=Object.entries(planLabels).map(([key,[label]])=>[key,label]);
+  const guess=zones&&suggestedLayout(zones);
+  const explain=guess ? "По размеченным зонам подходит "+planLabels[guess][0]+". Основа расчёта — "+planLabels[id][0]+"."
+    : "Добавьте зоны на листе, чтобы предложить состав и точки.";
+  return '<section class="surface option-panel project-source"><div class="row"><h2>Планировка</h2>'+
+    '<label class="button project-upload">'+(intakeBusy?"Открываем файл…":meta?"Заменить файл":"Открыть свой PDF, JPG или PNG")+
+    '<input aria-label="Открыть свой план" type="file" accept=".pdf,.jpg,.jpeg,.png" data-change="project-file" '+(intakeBusy?"disabled":"")+'></label></div>'+
+    (meta ? '<p class="source-name"><strong>'+esc(meta.name)+'</strong> · '+(meta.type==="pdf"?"PDF":"Изображение")+'</p>'+
+      '<div class="project-controls"><label>Лист'+select(Array.from({length:meta.pages},(_,i)=>[String(i+1),String(i+1)+(i+1===meta.suggested&&meta.matched?" · предложен":"")]),String(meta.page),{change:"project-sheet"},"Номер листа")+'</label>'+
+      '<label>Тип квартиры'+select(choices,id,{change:"project-layout"},"Тип квартиры")+'</label></div>'+
+      '<p class="muted">'+esc(meta.type==="pdf"?(meta.matched?"Лист предложен по заголовку на чертеже. При необходимости выберите другой.":"Выберите лист с актуальной планировкой вручную."):"Разметьте помещения поверх исходного изображения.")+'</p>'+
+      '<div class="action-row">'+btn("Добавить помещение","project-zone-add",{},"button soft")+
+      (guess&&guess!==id?btn("Применить "+planLabels[guess][0],"project-suggestion",{id:guess},"button"):"")+
+      (p.confirmed===sourceKey(p)?'<b>План подтверждён</b>':btn("Подтвердить комнаты","project-confirm",{},"button primary",Object.keys(zones).length?"":"disabled"))+'</div>'+
+      '<p class="mini-note">'+esc(explain)+'</p>'+
+      (picked?'<div class="zone-edit"><label>Название<input type="text" data-change="zone-name" value="'+esc(picked.name)+'" maxlength="50"></label>'+
+        '<label>Тип зоны'+select(Object.entries(typeName),picked.type,{change:"zone-type"},"Тип помещения")+'</label>'+
+        '<div class="zone-coordinates">'+["Слева","Сверху","Ширина","Высота"].map((label,i)=>'<label>'+label+
+          ' (%)<input aria-label="'+label+' (%)" type="number" min="0" max="100" data-change="zone-box" data-axis="'+i+'" value="'+picked.box[i]+'"></label>').join("")+'</div>'+
+        btn("Удалить помещение","project-zone-delete",{room},"text-link")+'</div>':"")
+      :'<p class="muted">Можно начать с готовой квартиры. Собственные файлы хранятся в этом браузере.</p>')+
+    '<div class="action-row">'+chip("Ручная сборка с нуля",Boolean(p.manual),"project-manual")+
+      (!meta?'<label>Типовой план '+select(choices,id,{change:"project-layout"},"Типовой план")+'</label>':"")+'</div></section>';
+}
+function mountPlanPreview() {
+  const element=app.querySelector("[data-plan-preview]");
+  if (!element || route.name!=="project") return;
+  const meta=projectFor().intake;
+  if (!meta || element.dataset.planPreview!==sourceKey({intake:meta})) return;
+  void loadPlanPreview(meta).then(preview=>{
+    if (!element.isConnected) return;
+    element.style.aspectRatio=preview.width+"/"+preview.height;
+    const image=element.querySelector("img");
+    image.src=preview.url;
+    element.querySelector(".plan-unavailable")?.remove();
+  }).catch(error=>{
+    if (element.isConnected) element.querySelector(".plan-unavailable").textContent=error.message;
+  });
+}
+function portfolio(segment, ids) {
+  const business=state.b2b[segment];
+  return ids.flatMap(key=>{
+    const p=business.projects[key];
+    const id=p?.layout ?? key.split(":")[0];
+    if (!p || !Object.hasOwn(layouts,id)) return [];
+    const rows=projectRows(id,p,projectColor(p,segment));
+    return rows.length ? [{key,id,rows,units:segment==="developer"?groupQuantity(p.units):1,
+      title:p.title||planLabels[id][0],names:namesFor(id,p),variant:p.variant}] : [];
+  });
+}
+function projectEntries(segment) {
+  const business=state.b2b[segment];
+  const records=Object.entries(business.projects).filter(([,p])=>p.saved || p.intake);
+  return records.length?'<section class="surface option-panel"><h2>Сохранённые проекты</h2><div class="saved-projects">'+records.map(([key,p])=>{
+    const id=p.layout ?? key.split(":")[0];
+    if (!Object.hasOwn(layouts,id)) return "";
+    return link('<b>'+esc(p.title||planLabels[id][0])+'</b><small>'+esc(functions[p.variant]||functions.max)+'</small>',
+      path("project",id,{segment,draft:key.length===36?key:"",from:p.caseId?"case-"+p.caseId:""}),"saved-project");
+  }).join("")+'</div></section>':"";
+}
+function b2bCart() {
+  const segment=sector(), business=state.b2b[segment];
+  const items=portfolio(segment,business.basket);
+  const summary=sumGroups(items);
+  return '<div class="wrap page">'+back(path("sector",segment))+title("B2B-корзина","Составы рассчитываются из сохранённых проектов.",sectors[segment])+
+    (route.p.done==="1"?'<section class="surface success"><h2>Демо-заказ подтверждён</h2><p>Состав доступен для выгрузки в спецификацию.</p></section>':"")+
+    '<div class="summary-layout"><section class="surface cart-content">'+(items.length?items.map((item,i)=>
+      '<section><div class="row"><h3>'+esc(item.title)+'</h3>'+price(total(item.rows)*item.units)+'</div>'+
+      '<p>'+item.units+' квартир · на одну '+rub(total(item.rows))+'</p>'+
+      '<div class="action-row">'+btn("Убрать из корзины","b2b-remove",{id:item.key},"button")+
+      btn("Excel на квартиру","portfolio-export",{index:i,unit:"1"},"button")+btn("Excel по группе","portfolio-export",{index:i},"button")+'</div>'+
+      disclosures(item.rows,"На одну квартиру",{names:item.names})+(item.units>1?disclosures(sumGroups([item]),"По группе"):"")+'</section>').join(""):'<p>Добавьте состав из проекта.</p>')+
+    '</section><aside class="surface order-panel"><h2>По проекту</h2>'+price(total(summary))+
+    '<p>'+count(summary)+' устройств · РРЦ с НДС</p>'+
+    (summary.length?btn("Скачать общий Excel","portfolio-export",{},"button")+
+      (route.p.done==="1"?"":btn("Подтвердить демо-заказ","b2b-order",{},"button primary")):"")+'</aside></div>'+
+    (summary.length?'<section class="surface option-panel pad-top"><h3>Ведомость по артикулам</h3>'+disclosures(summary,"Устройства")+'</section>':"")+'</div>';
+}
+function downloadPortfolio(index,perUnit) {
+  const segment=sector(), groups=portfolio(segment,state.b2b[segment].basket);
+  const item=groups[index];
+  const rows=item ? perUnit ? item.rows : sumGroups([item]) : sumGroups(groups);
+  if (!rows.length) return;
+  downloadSpecification(rows,{
+    title:item?.title ?? "Сводка проекта B2B",
+    selection:item?functions[item.variant]+" · "+(perUnit?1:item.units)+" квартир":groups.map(g=>g.title+" × "+g.units).join(" · "),
+    names:item?.names,
+  });
+}
+function openDraft(segment,id,p,params={}) {
+  const draft=crypto.randomUUID();
+  state.b2b[segment].projects[draft]={...p,layout:id,saved:true};
+  save();
+  go(path("project",id,{segment,draft,...params}));
+}
+function estimateData(token) {
+  if (!token || token.length>15000) return null;
+  try {
+    const data=JSON.parse(atob(token));
+    if (data.v!==1 || !Object.hasOwn(layouts,data.id) || !Object.hasOwn(functions,data.variant) ||
+      !Object.hasOwn(sectors,data.segment) || !["white","carbon"].includes(data.color) || !Array.isArray(data.rows) || data.rows.length>120) return null;
+    const rows=data.rows.flatMap(([room,sku,qty,price])=>{
+      if (!Object.hasOwn(layouts[data.id].groups,room) || !Number.isSafeInteger(price) || price<0 || price>10000000) return [];
+      const row=makeRow(room,sku,Math.min(30,quantity(qty)),data.color);
+      return row ? [{...row,price}] : [];
+    });
+    return { ...data,rows };
+  } catch { return null; }
+}
+function estimateScreen() {
+  const estimate=estimateData(route.p.code);
+  if (!estimate) return '<div class="wrap page">'+title("Демо-расчёт","Ссылка содержит неполные данные.")+link("Для бизнеса",path("business"),"button")+'</div>';
+  const names=layouts[estimate.id].groups;
+  return '<div class="wrap page">'+back(path("business"))+title("Демо-расчёт",planLabels[estimate.id][0]+" · "+functions[estimate.variant]+" · "+fmtColor(estimate.color))+
+    '<section class="surface option-panel"><h2>'+rub(total(estimate.rows))+'</h2>'+groups(estimate.rows,names)+
+    '<div class="action-row">'+exportButton("Скачать Excel",estimate.rows,{title:planLabels[estimate.id][0],selection:functions[estimate.variant],names})+
+    btn("Открыть как проект","estimate-open",{},"button soft")+'</div></section></div>';
+}
+function quantityEditor(rows, room, p, id, segment) {
+  const changes=roomChanges(p);
+  const physical=projectType(p,room) ?? roomType(room);
   const fromCurrent=rows.filter(r=>r.room===room);
   const groups=Object.entries(questionTypes).map(([type,def])=>{
     let items=fromCurrent.filter(r=>r.kind===type);
     if (!items.length) {
-      if ((type==="valve"&&!["utility","bath"].includes(room)) || (type==="floor"&&room!=="bath") || (type==="hub"&&room!=="entry")) return "";
+      if ((type==="valve"&&!["utility","bath"].includes(physical)) || (type==="floor"&&physical!=="bath") || (type==="hub"&&physical!=="entry")) return "";
       items=[{ id:room+":"+def.options[0], base:def.options[0], qty:0 }];
     }
     return '<details class="disclosure"><summary>'+def.label+' <span>'+items.reduce((n,r)=>n+r.qty,0)+' шт.</span></summary><p class="muted">'+esc(def.help)+'</p>'+
       items.map(row=>{
-        const current = Object.values(p.changes).find(change=>change.room===room && change.sku===row.base);
+        const current = Object.values(changes).find(change=>change.room===room && change.sku===row.base);
         const key=room+":"+(current?.oldSku || row.base);
         const skuOpts=def.options.map(sku=>[sku,catalog[sku].title]);
         return '<div class="adjust-line"><label>Модель'+select(skuOpts,row.base,{change:"project-sku",key,qty:row.qty},"Модель · "+def.label)+'</label><label>Количество'+
           '<input type="number" min="0" max="30" data-change="project-qty"'+attrs({ key,sku:row.base })+' value="'+row.qty+'"></label></div>';
       }).join("")+'</details>';
   }).join("");
-  const names={...layout.groups,...p.names};
+  const names=namesFor(id,p);
   const configuredRows=new Map(fromCurrent.map(r=>[r.base,r]));
-  const known = planRows(route.id,p.variant,state.b2b.repair.color).filter(r=>r.room===room);
-  for (const r of known) if (!configuredRows.has(r.base) && p.changes[r.id]?.qty===0) configuredRows.set(r.base,{...r,qty:0});
-  return '<div class="surface option-panel"><h3>Опросный лист · '+esc(names[room])+'</h3><p class="muted">Уточняйте параметры на объекте. Варианты меняют строки текущей спецификации.</p>'+
-    (!p.stage?'<p class="mini-note">Уточните стадию ремонта и доступ к монтажным коробкам.</p>':"")+groups+
+  const known = projectRows(id,{...p,changes:{},sheetChanges:{}},projectColor(p,segment)).filter(r=>r.room===room);
+  for (const r of known) if (!configuredRows.has(r.base) && changes[r.id]?.qty===0) configuredRows.set(r.base,{...r,qty:0});
+  return '<div class="surface option-panel"><h3>'+(segment==="repair"?"Опросный лист":"Устройства")+' · '+esc(names[room])+'</h3><p class="muted">Количество, замена и точки обновляют состав проекта.</p>'+
+    (segment==="repair"&&!p.stage?'<p class="mini-note">Уточните стадию ремонта и доступ к монтажным коробкам.</p>':"")+(segment==="repair"?groups:"")+
+    productAdd(room)+
     '<details class="disclosure" open><summary>Количество и размещение</summary>'+([ ...configuredRows.values() ].map(row=>{
-      const change=Object.values(p.changes).find(x=>x.room===room && x.sku===row.base);
+      const change=Object.values(changes).find(x=>x.room===room && x.sku===row.base);
       const key=room+":"+(change?.oldSku || row.base);
       const locations= [["","По шаблону"],["У входа","У входа"],["На полу в мокрой зоне","На полу в мокрой зоне"],["На внутренней стене","На внутренней стене"],["У радиатора","У радиатора"],["Вне кадра","Вне кадра"]];
       const xy = row.xy ?? planMarkerPosition({...row,index:0});
       return '<div class="adjust-line placement"><div><b>'+esc(deviceInfo[row.kind][0])+'</b><br><small>'+esc(row.sku)+'</small></div>'+
-        '<label>Кол-во<input type="number" min="0" max="30" value="'+row.qty+'" data-change="project-qty"'+attrs({key,sku:row.base})+'></label>'+
+        '<label>Замена'+select(productOptions,row.base,{change:"project-sku",key,qty:row.qty},"Заменить модель")+'</label><label>Кол-во<input type="number" min="0" max="30" value="'+row.qty+'" data-change="project-qty"'+attrs({key,sku:row.base})+'></label>'+
         '<label>Где установить'+select(locations,row.location||"",{change:"project-location",key,sku:row.base,qty:row.qty},"Размещение · "+deviceInfo[row.kind][0])+'</label>'+
         '<div class="placement-points">'+["По ширине помещения","По глубине помещения"].map((label,i)=>
           '<label>'+label+'<input type="range" min="10" max="90" step="5" value="'+Math.round(xy[i]*100)+'" data-change="project-point"'+attrs({key,sku:row.base,qty:row.qty,axis:i,coords:xy.join(",")})+' aria-label="'+label+' · '+esc(deviceInfo[row.kind][0])+'"></label>').join("")+'</div></div>';
     }).join("") || '<p class="muted">Выберите помещение или укажите количество в опросном листе.</p>')+'</details></div>';
 }
 function projectScreen() {
-  if (sector()==="developer") return sectorScreen();
-  const id = layouts[route.id]?route.id:"two";
-  const business=state.b2b.repair, p=projectFor(id), layout=layouts[id];
-  const room = layout.groups[route.p.room]?route.p.room:Object.keys(layout.groups)[0];
-  const names = { ...layout.groups, ...p.names };
-  const activeRows = projectRows(id,p,business.color);
-  const projectScope = "project-"+id+(p.caseId?"-"+p.caseId:"");
-  const maxRows = planRows(id,"max",business.color);
-  const byId = new Map(maxRows.map(r=>[r.id,r]));
+  const segment=sector();
+  const id = Object.hasOwn(layouts,route.id) ? route.id : "two";
+  const p=projectFor(id);
+  const key=projectKey(id);
+  p.layout=id;
+  const names=namesFor(id,p);
+  const rooms=Object.keys(names);
+  const room = Object.hasOwn(names,route.p.room) ? route.p.room : rooms[0];
+  const color=projectColor(p,segment);
+  const activeRows=projectRows(id,p,color);
+  const confirmed=!p.intake || p.confirmed===sourceKey(p);
+  const projectScope="project-"+key+"-"+sourceKey(p);
+  const href=(room,unit)=>path("project",id,{...route.p,segment,room,unit,interior:""});
+  const deviceHref=(room,unit)=>path("project",id,{...route.p,segment,room,unit,interior:"1"});
+  const active=new Set(instances(activeRows).map(d=>d.id));
+  const maximum=projectRows(id,{...p,manual:false,variant:"max"},color);
+  const byId=new Map(maximum.map(row=>[row.id,row]));
   for (const row of activeRows) byId.set(row.id,{...row,qty:Math.max(row.qty,byId.get(row.id)?.qty ?? 0)});
   const all=instances([...byId.values()]);
-  const active=new Set(instances(activeRows).map(d=>d.id));
-  const href = (room,unit) => path("project",id,{segment:"repair",room,unit,variant:p.variant,from:route.p.from});
-  const deviceHref = (room,unit) => path("project",id,{segment:"repair",room,unit,variant:p.variant,from:route.p.from,interior:"1"});
-  const roomRows = activeRows.filter(row=>row.room===room);
-  const sceneRoom = p.types[room] ? { [room]:names[room] } : names;
-  const context = roomContext(room,null,roomRows,{
-    segment:"repair",plan:id,scopePlan:projectScope,names:sceneRoom,type:p.types[room],variant:p.variant,selectable:false,allowed:active,source:"project",
+  const type=projectType(p,room);
+  const context=room && roomContext(room,null,activeRows.filter(row=>row.room===room),{
+    segment,plan:id,scopePlan:projectScope,names,type,variant:p.variant,selectable:false,allowed:active,source:"project",
     demoRows:[...byId.values()].filter(row=>row.room===room),
   });
-  if (route.p.interior==="1") activeContext=context;
-  else setMapContext(id,activeRows,{ segment:"repair",scopePlan:projectScope,names });
-  const delta = total(activeRows) - p.budget;
-  return '<div class="wrap page">'+back(path("sector","repair"))+ '<div class="row heading-row">'+
-    title("Подбор под проект",planLabels[id].join(" · ")+(route.p.from==="example"?" · подтверждённый демо-план":p.caseId?" · "+esc(cases.find(c=>c.id===p.caseId).name):""),sectors.repair)+toggler(business.color,"repair")+'</div>'+
-    projectChoices(p,id,room)+variantTabs(p.variant,v=>path("project",id,{...route.p,variant:v}),v=>projectRows(id,{...p,variant:v},business.color))+
-    (route.p.interior==="1"?'<div class="above">'+link("На плане квартиры",href(room),"button")+'</div>'+sceneWorkspace(context):
-    '<div class="scene-layout"><div class="surface map-panel">'+palettePins(id,names,all,room,active,{href,deviceHref,segment:"repair",plan:projectScope})+
-    '<p class="map-key">Позиции расставлены по типу комнаты. Уточните точки установки перед монтажом.</p></div><aside class="scene-sidebar">'+
-      eyebrow("Расчёт на квартиру")+'<h2>'+esc(names[room])+'</h2>'+price(total(activeRows))+'<p class="muted">'+count(activeRows)+' устройств · '+
-      (delta>0?"доплата к бюджету "+rub(delta):"в пределах бюджета")+'</p>'+
-      link("Сценарии в интерьере",path("project",id,{...route.p,room,interior:"1"}),"button")+
-      exportButton("Скачать состав для сметы",activeRows,{title:planLabels[id].join(" · "),selection:functions[p.variant]+" · "+p.tasks.map(t=>tasks[t]).join(", "),names})+
-      mapStoryPanel(activeMap,next=>path("project",id,{...route.p,room:next,interior:"1"}))+
+  const showInterior=route.p.interior==="1" && context;
+  activeContext=context || null;
+  if (!showInterior&&!p.intake) setMapContext(id,activeRows,{ segment,scopePlan:projectScope,names });
+  if (context) {
+    const full=maximum.filter(row=>row.room===room);
+    const possible=roomContext(room,null,full,{segment,plan:id,scopePlan:projectScope,names,type,selectable:false,source:"project"});
+    const offer=possible.scenes.find(story=>!context.scenes.some(ready=>ready.id===story.id));
+    const missing=offer && buyRows(offer,full).filter(row=>row.qty>(activeRows.find(x=>x.id===row.id)?.qty ?? 0));
+    if (missing?.length) currentOffer={scene:offer,rows:missing};
+  }
+  const label=p.title || planLabels[id][0];
+  const delta=total(activeRows)-p.budget;
+  const qty=segment==="developer"?groupQuantity(p.units):1;
+  const info={title:label,selection:functions[p.variant]+" · "+fmtColor(color),names};
+  return '<div class="wrap page">'+back(path("sector",segment))+
+    '<div class="row heading-row">'+title("Подбор под проект",esc(label)+(route.p.from==="example"?" · подготовленный пример":""),sectors[segment])+toggler(color,segment)+'</div>'+
+    '<div class="surface option-panel project-save"><div class="project-controls"><label>Название проекта<input type="text" maxlength="65" data-change="project-title" value="'+esc(label)+'"></label>'+
+    (segment==="developer"?'<label>Квартир в группе<input aria-label="Квартир в группе" type="number" min="1" max="100000" data-change="project-units" value="'+qty+'"></label>':"")+'</div>'+
+    '<div class="action-row">'+btn("Сохранить проект","project-save",{},"button soft")+
+    btn("Дублировать вариант","project-copy",{},"button")+link("B2B-корзина",path("b2b-cart","",{segment}),"button")+'</div></div>'+
+    documentControls(p,id,room)+projectChoices(p,id,room,segment)+
+    variantTabs(p.variant,v=>path("project",id,{...route.p,segment,variant:v}),v=>projectRows(id,{...p,variant:v},color))+
+    (showInterior?'<div class="above">'+link("На плане квартиры",href(room),"button")+'</div>'+sceneWorkspace(context):
+    '<div class="scene-layout"><div class="surface map-panel">'+(p.intake?importedPlan(p,room,instances(activeRows),href,names,projectScope,segment):
+      palettePins(id,names,all,room,active,{href,deviceHref,segment,plan:projectScope}))+
+    '<p class="map-key">'+(p.intake?"Проверьте границы зон и точки на исходном листе.":"Проверьте монтажные точки на объекте.")+'</p></div><aside class="scene-sidebar">'+
+      eyebrow(confirmed?"Расчёт на квартиру":"Предварительный расчёт")+'<h2>'+esc(names[room] ?? label)+'</h2>'+price(total(activeRows))+
+      '<p class="muted">'+count(activeRows)+' устройств · '+(delta>0?"доплата к бюджету "+rub(delta):"в пределах бюджета")+'</p>'+
+      (segment==="developer"?'<p class="project-group-total" data-unit-total="'+total(activeRows)+'">Группа · '+qty+' квартир · <b>'+rub(total(activeRows)*qty)+'</b></p>':"")+
+      (context?'<p>'+context.scenes.length+' сценариев по текущему составу</p>'+link("Сценарии в интерьере",deviceHref(room),"button"):"")+
+      mapControls(context)+
+      (currentOffer?'<p class="mini-note"><b>'+esc(currentOffer.scene.name)+'</b><br>Добавьте '+currentOffer.rows.map(r=>esc(deviceInfo[r.kind][0]+" · "+r.sku)).join(", ")+'</p>'+
+        btn("Добавить устройства сценария","project-fit-scene",{},"button soft"):"")+
+      exportButton("Скачать Excel на квартиру",activeRows,info)+
+      (confirmed&&activeRows.length?btn("Добавить в B2B-корзину","b2b-add",{},"button")+(p.intake?
+        '<p class="muted">Для передачи этого расчёта используйте Excel.</p>':btn("Ссылка на демо-расчёт","project-share",{},"text-link")):"")+
+      mapStoryPanel(activeMap,next=>deviceHref(next))+
       (route.p.from==="example"?link("Изменить разметку примера",path("recognize",id,{segment:"repair",step:"review"}),"text-link"):"")+'</aside></div>')+
-    '<div class="pad-top project-panels">'+quantityEditor(activeRows,room,p,layout)+'<div class="surface option-panel"><h3>Итоги по помещениям</h3>'+groups(activeRows,names)+'</div></div></div>';
+    (room?'<div class="pad-top project-panels">'+quantityEditor(activeRows,room,p,id,segment)+'<div class="surface option-panel"><h3>Итоги по помещениям</h3>'+groups(activeRows,names)+'</div></div>':"")+'</div>';
 }
 const detected = { entry:"Входная дверь и проход", kitchen:"Мойка и рабочая зона", living:"Окно и радиатор", bedroom:"Окно и зона у кровати", bath:"Мокрая зона и тёплый пол", utility:"Ввод воды и краны" };
-let recognitionTimer;
 function recognition() {
   if (sector()==="developer") return sectorScreen();
-  const step=route.p.step==="review"?"review":route.p.step==="scan"?"scan":"intro";
+  const step=route.p.step?"review":"intro";
   const p=projectFor("two");
   const names = { ...layouts.two.groups, ...p.names };
   const room = names[route.p.room]?route.p.room:"kitchen";
@@ -1058,13 +1306,12 @@ function recognition() {
   const edit = Object.keys(names).map(key=>'<div class="review-row"><div class="review-marker" style="background:'+marks[key]+'"></div><div><label>Название<input type="text" maxlength="45" value="'+esc(names[key])+'" data-change="detect-name"'+attrs({room:key})+'></label><small>'+esc(detected[key])+'</small></div><label>Тип помещения'+
     select(Object.entries(rooms).map(([id,v])=>[id,v.name]),p.types[key]||roomType(key),{change:"detect-type",room:key},"Тип · "+names[key])+'</label></div>').join("");
   return '<div class="wrap page">'+back(path("sector","repair"))+title("Разметка планировки", "Демонстрация на подготовленном примере двухкомнатной квартиры.", "Ремонтным компаниям")+
-    '<div class="scene-layout"><div class="surface map-panel recognition '+(step==="scan"?"scanning":"")+'">'+
+    '<div class="scene-layout"><div class="surface map-panel recognition">'+
     palettePins("two", names,[],room,null,{href,flat:true,highlights:step==="review"?marks:{}})+
-    (step==="scan"?'<div class="scan-line" aria-hidden="true"></div>':"")+'</div><aside class="scene-sidebar">'+
-    (step==="intro"?'<h2>Пример 2К · 60 м²</h2><p>Слева исходная схема. После запуска появятся контуры комнат, найденные объекты и вопросы для уточнения.</p>'+
-      btn("Распознать пример","recognize-start",{},"button primary"):
-    step==="scan"?'<h2 role="status">Размечаем комнаты</h2><p>Выделяем окна, двери и мокрые зоны.</p>':
-    '<h2>Проверьте разметку</h2><p>'+Object.keys(names).length+' помещений. Уточните типы, названия и точки установки.</p>'+
+    '</div><aside class="scene-sidebar">'+
+    (step==="intro"?'<h2>Пример 2К · 60 м²</h2><p>Подготовленные контуры комнат и вопросы для уточнения.</p>'+
+      link("Открыть готовую разметку",path("recognize","two",{step:"review",segment:"repair"}),"button primary"):
+    '<h2>Подготовленная разметка · демо</h2><p>'+Object.keys(names).length+' помещений. Уточните типы, названия и точки установки.</p>'+
       '<div class="mini-note"><b>Что уточнить на объекте</b><br>Число радиаторов, диаметр ввода воды и наличие нейтрали.</div>'+
       btn("Подтвердить и подобрать","recognize-confirm",{},"button primary"))+'</aside></div>'+
     (step==="review"?'<section class="surface option-panel pad-top"><h2>Найденные помещения</h2>'+edit+'</section>':"")+'</div>';
@@ -1073,12 +1320,13 @@ function recognition() {
 const pages = {
   home, shop:()=>home(true), room:customerRoom, stories, pick:picker, tour,
   cart, checkout:()=>cart(true), business:businessEntry, sector:sectorScreen,
-  layout:layoutScreen, case:caseScreen, project:projectScreen, recognize:recognition,
+  layout:layoutScreen, case:caseScreen, project:projectScreen, recognize:recognition, "b2b-cart":b2bCart, estimate:estimateScreen,
 };
 let openDisclosure = new Map();
-function render() {
+function render(keepInterior = false) {
   activeContext = null;
   activeMap = null;
+  currentOffer = null;
   exportData = null;
   const oldFocus = document.activeElement;
   const priorStage = app.querySelector(".scene-image");
@@ -1089,20 +1337,36 @@ function render() {
   const previousDetails = [...app.querySelectorAll("details")].map(el=>el.open);
   if (previouslyIn) openDisclosure.set(previouslyIn,previousDetails);
   shell();
-  app.innerHTML = Object.hasOwn(pages,route.name) ? pages[route.name]() : home();
-  const nextStage = app.querySelector(".scene-image");
-  if (priorStage && nextStage?.dataset.scope === priorStage.dataset.scope
-    && nextStage.querySelector("img").src===priorStage.querySelector("img").src) {
+  const markup=Object.hasOwn(pages,route.name) ? pages[route.name]() : home();
+  const incoming=document.createElement("template");
+  incoming.innerHTML=markup;
+  const nextStage=incoming.content.querySelector(".scene-image");
+  const sameStage=priorStage && nextStage?.dataset.scope===priorStage.dataset.scope &&
+    nextStage.querySelector("img").getAttribute("src")===priorStage.querySelector("img").getAttribute("src");
+  if (sameStage) {
     priorStage.className=nextStage.className;
     priorStage.dataset.phase=nextStage.dataset.phase;
     priorStage.style.cssText=nextStage.style.cssText;
     priorStage.querySelector(".scene-pins").replaceWith(nextStage.querySelector(".scene-pins"));
-    priorStage.querySelector(".image-caption")?.remove();
-    const caption=nextStage.querySelector(".image-caption");
+    priorStage.querySelector(".stage-notice-wrap")?.remove();
+    const caption=nextStage.querySelector(".stage-notice-wrap");
     if (caption) priorStage.append(caption);
-    nextStage.replaceWith(priorStage);
+  }
+  if (sameStage && keepInterior) {
+    const currentLayout=priorStage.closest(".scene-layout"), nextLayout=nextStage.closest(".scene-layout");
+    for (const selector of [".scene-head",".scene-below",".scene-sidebar"]) {
+      currentLayout.querySelector(selector).replaceWith(nextLayout.querySelector(selector));
+    }
+  } else {
+    if (sameStage) nextStage.replaceWith(priorStage);
+    app.replaceChildren(incoming.content);
   }
   app.dataset.key = currentKey;
+  if (previouslyIn!==currentKey) {
+    const rail=app.querySelector(".room-rail"), card=rail?.querySelector(".active");
+    if (card && rail.scrollWidth>rail.clientWidth) rail.scrollLeft=card.offsetLeft-rail.offsetLeft-(rail.clientWidth-card.clientWidth)/2;
+  }
+  mountPlanPreview();
   const details = openDisclosure.get(currentKey);
   if (details) app.querySelectorAll("details").forEach((el,i)=>{ if (i < details.length) el.open=details[i]; });
   const restore = focused && [...app.querySelectorAll("button[data-do]")].find(el=>JSON.stringify(el.dataset)===focused);
@@ -1118,7 +1382,7 @@ function revealStage() {
   }
 }
 function switchIn(list,id) { return list.includes(id)?list.filter(x=>x!==id):[...list,id]; }
-function updateState() { save(); render(); }
+function updateState(keepInterior = false) { save(); render(keepInterior); }
 function setProjectTask(tasks) {
   const lighting=tasks.includes("light"), climate=tasks.includes("climate"), safety=tasks.includes("safety");
   if (climate) return safety?"max":"light_climate";
@@ -1167,7 +1431,8 @@ document.addEventListener("click", event => {
     return;
   }
   if (action==="color") {
-    if (segment && state.b2b[segment]) state.b2b[segment].color=value;
+    if (segment && route.name==="project") p.color=value;
+    else if (segment && state.b2b[segment]) state.b2b[segment].color=value;
     else state.color=value;
     track("color_select",{segment,value});
     return updateState();
@@ -1212,6 +1477,15 @@ document.addEventListener("click", event => {
     track("voice_widget",{ open:voiceOpen });
     return render();
   }
+  if (action==="scene-labels") {
+    state.showSceneLabels=!state.showSceneLabels;
+    return updateState(true);
+  }
+  if (action==="scene-category" && context) {
+    const candidate=context.scenes.find(s=>s.category===id);
+    if (!candidate) return;
+    return setRoomQuery({category:id,scene:candidate.id,unit:""},{replace:true,retainScroll:true});
+  }
   if (action==="map-setting" && activeMap) {
     stop();
     const settings = state.simulation[activeMap.scope] ??= {};
@@ -1227,7 +1501,17 @@ document.addEventListener("click", event => {
   if ((action==="device" || action==="phone-device") && device) {
     track("device_open",{unit,room:context.room});
     setRoomQuery({unit},{replace:true,keepRun:true});
-    if (action==="phone-device" && !sliders[device.kind] && device.kind!=="climate" && device.kind!=="extension") toggleDevice(context,device);
+    const instant=action==="phone-device"||button.classList.contains("scene-pin");
+    if (instant && device.component) {
+      const protection=context.scenes.find(s=>s.id==="U01"||s.id==="W06");
+      if (protection) run(context,protection,false,device.id);
+    } else if (instant && ["lamp","strip","night"].includes(device.kind)) {
+      stop();
+      const level=currentValue(context.scope,device)>0?0:65;
+      put(context.scope,device,level);
+      manualReaction={scope:context.scope,anchor:device.id,message:level?"Свет включён · 65%":"Свет выключен"};
+      updateState(true);
+    } else if (instant && !sliders[device.kind] && !["climate","extension"].includes(device.kind)) toggleDevice(context,device);
     return;
   }
   if (action==="toggle-device" && device) return toggleDevice(context,device);
@@ -1251,9 +1535,16 @@ document.addEventListener("click", event => {
     stop();
     state.controls[context.scope] ??= {};
     state.controls[context.scope][device.id+":accent"]=value;
-    if (!currentValue(context.scope,device)) put(context.scope,device,55);
+    if (value==="sunset" || !currentValue(context.scope,device)) put(context.scope,device,value==="sunset"?38:62);
+    manualReaction={scope:context.scope,anchor:unit,message:value==="sunset"?"Режим «Закат» · яркость 38%":stateLabel(device.kind,currentValue(context.scope,device))};
     track("device_control",{unit,room:context.room});
-    return updateState();
+    return updateState(true);
+  }
+  if (action==="set-curtain" && device?.kind==="curtain") {
+    stop();
+    put(context.scope,device,Number(value));
+    manualReaction={scope:context.scope,anchor:unit,message:value==="0"?"Шторы закрыты":value==="100"?"Шторы открыты":"Шторы открыты наполовину"};
+    return updateState(true);
   }
   if (action==="scenario-setting" && context) {
     stop();
@@ -1273,7 +1564,7 @@ document.addEventListener("click", event => {
   if (["scene","run","voice","device-run"].includes(action) && context) {
     const s=context.scenes.find(s=>s.id===id);
     if (!s) return;
-    setRoomQuery({unit:action==="device-run"?unit:"",scene:id},{replace:true,keepRun:true});
+    setRoomQuery({unit:action==="device-run"?unit:"",scene:id,category:s.category},{replace:true,keepRun:true});
     if (action==="voice") track("voice_command",{id,room:context.room});
     run(context,s,action==="voice",action==="device-run"?unit:"");
     return revealStage();
@@ -1300,22 +1591,92 @@ document.addEventListener("click", event => {
     return setRoomQuery({variant:p.variant},{replace:true,retainScroll:true});
   }
   if (action==="project-room-toggle") {
-    const rooms=Object.keys(layouts[route.id].groups);
+    const rooms=Object.keys(namesFor(route.id,p));
     const next=switchIn(p.selectedRooms.length?p.selectedRooms:rooms,id);
     if (!next.length) return toast("Оставьте хотя бы одно помещение");
     p.selectedRooms=next;
     track("project_recalculate",{room:id});
     return updateState();
   }
-  if (action==="recognize-start") {
-    track("ai_demo_start");
-    setRoomQuery({step:"scan"},{replace:true});
-    clearTimeout(recognitionTimer);
-    recognitionTimer=setTimeout(()=>{
-      if (route.name==="recognize" && route.p.step==="scan") setRoomQuery({step:"review"},{replace:true});
-    },reduced()?250:1100);
-    return;
+  if (route.name==="project") {
+    const segment=sector(), business=state.b2b[segment];
+    const key=projectKey(route.id);
+    if (action==="project-save") {
+      p.saved=true;
+      return toast(save()?"Проект сохранён в этом браузере":"Проект открыт, но браузеру не удалось сохранить его");
+    }
+    if (action==="project-copy") {
+      const duplicate=structuredClone(p);
+      duplicate.title=(p.title || planLabels[route.id][0])+" · вариант";
+      return openDraft(segment,route.id,duplicate,{room:route.p.room});
+    }
+    if (action==="project-manual") { p.manual=!p.manual; return updateState(); }
+    if (action==="project-suggestion" && Object.hasOwn(layouts,id)) return switchProjectLayout(p,id);
+    if (action==="project-zone-add" && p.intake) {
+      p.regions ??={};
+      const zones=p.regions[sourceKey(p)] ??= {};
+      const n=Object.keys(zones).length;
+      const zone="zone-"+crypto.randomUUID();
+      zones[zone]={name:"Помещение "+(n+1),type:"living",box:[10+(n%3)*25,10+(n%4)*16,30,23],verify:true};
+      delete p.confirmed;
+      save();
+      return setRoomQuery({room:zone,interior:"",unit:""},{replace:true,retainScroll:true});
+    }
+    if (action==="project-zone-delete" && regions(p)?.[room]) {
+      delete regions(p)[room];
+      delete p.confirmed;
+      p.selectedRooms=p.selectedRooms.filter(id=>id!==room);
+      save();
+      return setRoomQuery({room:"",interior:"",unit:""},{replace:true});
+    }
+    if (action==="project-confirm" && p.intake && Object.keys(regions(p)).length) {
+      p.confirmed=sourceKey(p);
+      Object.values(regions(p)).forEach(z=>{z.verify=false;});
+      return updateState();
+    }
+    if (action==="add-project-sku" && Object.hasOwn(namesFor(route.id,p),room)) {
+      const sku=baseSku(button.parentElement.querySelector("select")?.value);
+      if (!sku) return;
+      const existing=projectRows(route.id,p,projectColor(p,segment)).find(row=>row.base===sku&&row.room===room);
+      const current=Object.values(roomChanges(p)).find(change=>change.room===room&&change.sku===sku);
+      return setChange(room+":"+(current?.oldSku ?? sku),{sku,qty:Math.min(30,(existing?.qty ?? 0)+1)});
+    }
+    if (action==="project-fit-scene" && currentOffer) {
+      for (const row of currentOffer.rows) setChange(row.id,{sku:row.base,qty:row.qty},false);
+      updateState();
+      return toast("Сценарий доступен в составе проекта");
+    }
+    if (action==="b2b-add") {
+      if (p.intake && p.confirmed!==sourceKey(p)) return toast("Сначала подтвердите разметку комнат");
+      p.saved=true;
+      if (!business.basket.includes(key)) business.basket.push(key);
+      save();
+      return go(path("b2b-cart","",{segment}));
+    }
+    if (action==="project-share" && !p.intake) {
+      const color=projectColor(p,segment);
+      const data={v:1,id:route.id,variant:p.variant,color,segment,units:groupQuantity(p.units),
+        rows:projectRows(route.id,p,color).map(r=>[r.room,r.base,r.qty,r.price])};
+      const url=new URL(path("estimate","",{code:btoa(JSON.stringify(data))}),location.href).href;
+      void navigator.clipboard.writeText(url).then(()=>toast("Ссылка на демо-расчёт скопирована"),()=>go(path("estimate","",{code:btoa(JSON.stringify(data))})));
+      return;
+    }
   }
+  if (action==="estimate-open") {
+    const data=estimateData(route.p.code);
+    if (!data) return;
+    const draft={...freshProject(),title:"Демо-расчёт",manual:true,variant:data.variant,color:data.color,units:groupQuantity(data.units),
+      tasks:[...projectTasks[data.variant]],changes:Object.fromEntries(data.rows.map(row=>[row.id,{room:row.room,oldSku:row.base,sku:row.base,qty:row.qty}])),
+      priceSnapshot:Object.fromEntries(data.rows.map(row=>[row.sku,row.price]))};
+    return openDraft(data.segment,data.id,draft);
+  }
+  if (action==="b2b-remove") {
+    const business=state.b2b[sector()];
+    business.basket=business.basket.filter(key=>key!==id);
+    return updateState();
+  }
+  if (action==="b2b-order") return setRoomQuery({done:"1"});
+  if (action==="portfolio-export") return downloadPortfolio(button.dataset.index,unit==="1");
   if (action==="recognize-confirm") {
     track("ai_demo_confirm");
     p.selectedRooms=Object.keys(layouts.two.groups);
@@ -1327,15 +1688,62 @@ document.addEventListener("click", event => {
 function setChange(key, fields, redraw = true) {
   const p=projectFor();
   const [room, oldSku]=key.split(":");
-  p.changes[key]={ room,oldSku,sku:oldSku,qty:0,...p.changes[key],...fields };
-  track("project_recalculate",{room,sku:p.changes[key].sku});
+  const changes=roomChanges(p,true);
+  changes[key]={ room,oldSku,sku:oldSku,qty:0,...changes[key],...fields };
+  track("project_recalculate",{room,sku:changes[key].sku});
   if (redraw) updateState();
   else save();
+}
+function switchProjectLayout(p,id) {
+  if (!Object.hasOwn(layouts,id)) return;
+  const segment=sector();
+  if (!route.p.draft) return openDraft(segment,id,{...structuredClone(p),layout:id}, {room:p.intake?route.p.room:""});
+  p.layout=id;
+  save();
+  return go(path("project",id,{...route.p,segment,room:p.intake?route.p.room:"",interior:"",unit:""}));
+}
+async function acceptProjectFile(file,p) {
+  if (!file || intakeBusy) return;
+  const before=route.name+"/"+route.id+"/"+(route.p.draft ?? "");
+  const segment=sector(), id=route.id;
+  intakeBusy=true;
+  render();
+  try {
+    const result=await importPlan(file);
+    const stays=before===route.name+"/"+route.id+"/"+(route.p.draft ?? "");
+    intakeBusy=false;
+    if (!stays) {
+      state.b2b[segment].projects[crypto.randomUUID()]={...freshProject(),saved:true,layout:id,intake:result,regions:{}};
+      return save();
+    }
+    if (!route.p.draft) return openDraft(segment,id,{...freshProject(),intake:result,regions:{}});
+    p.intake=result;
+    p.selectedRooms=[];
+    delete p.confirmed;
+    save();
+    return setRoomQuery({room:"",unit:"",interior:""},{replace:true});
+  } catch (error) {
+    intakeBusy=false;
+    render();
+    toast(error.message || "План не удалось открыть");
+  }
 }
 const liveTimers = new WeakMap();
 document.addEventListener("input",event=>{
   const field=event.target;
-  const { change,key,sku,room }=field.dataset;
+  const { change,key,sku,room,control }=field.dataset;
+  const context=activeContext;
+  const device=control && context?.units.find(d=>d.id===control);
+  const stageNode=app.querySelector(".scene-image");
+  if (device && stageNode && ["curtain","strip","lamp","night"].includes(device.kind)) {
+    put(context.scope,device,Number(field.value));
+    if (device.kind==="curtain") {
+      const art=curtainsGeometry(context.type,field.value);
+      for (const [css,value] of [["--opening",art.progress],["--cloth-x",art.x+"%"],["--cloth-top",art.top+"%"],["--cloth-bottom",art.bottom+"%"]]) {
+        stageNode.style.setProperty(css,value);
+      }
+    } else stageNode.style.setProperty(device.kind==="strip"?"--strip-strength":"--lamp-strength",Number(field.value)/100);
+  }
   if (change==="detect-name") {
     const name=field.value.trim().slice(0,45);
     const p=projectFor("two");
@@ -1350,6 +1758,17 @@ document.addEventListener("input",event=>{
     clearTimeout(liveTimers.get(field));
     liveTimers.set(field,setTimeout(()=>{ if (field.isConnected) render(); },450));
   }
+  if (change==="project-units" && field.value!=="") {
+    const p=projectFor();
+    p.units=groupQuantity(field.value);
+    const summary=app.querySelector(".project-group-total");
+    if (summary) summary.textContent="Группа · "+p.units+" квартир · "+rub(Number(summary.dataset.unitTotal)*p.units);
+    save();
+  }
+  if (change==="project-title" && field.value.trim()) {
+    projectFor().title=field.value.trim().slice(0,65);
+    save();
+  }
 });
 document.addEventListener("change",event=>{
   const field=event.target;
@@ -1361,18 +1780,55 @@ document.addEventListener("change",event=>{
     const device=context?.units.find(d=>d.id===(control||target));
     if (!device) return;
     stop();
-    if (control) put(context.scope,device,Number(v));
+    if (control) {
+      put(context.scope,device,Number(v));
+      manualReaction={scope:context.scope,anchor:device.id,message:stateLabel(device.kind,Number(v))};
+    }
     else {
       state.controls[context.scope] ??= {};
       state.controls[context.scope][target+":target"]=Number(v);
       delete state.controls[context.scope].$target;
-      const sensor=context.units.find(d=>d.kind==="climate");
-      if (sensor) put(context.scope,sensor,Number(v)-0.4);
+      put(context.scope,device,Number(v)>22?82:34);
+      manualReaction={scope:context.scope,anchor:device.id,message:"Цель "+v+" °C",statusDelay:1.9};
     }
     track("device_control",{unit:device.id,room:context.room});
-    return updateState();
+    return updateState(true);
   }
   if (change==="story-room") return setRoomQuery({room:v});
+  if (change==="project-file") return void acceptProjectFile(field.files?.[0],p);
+  if (change==="project-layout") return switchProjectLayout(p,v);
+  if (change==="project-sheet" && p.intake) {
+    p.intake.page=Math.min(p.intake.pages,Math.max(1,Number(v)||1));
+    save();
+    return setRoomQuery({room:"",unit:"",interior:""},{replace:true});
+  }
+  if (change==="project-title") p.title=v.trim().slice(0,65);
+  if (change==="project-units") p.units=groupQuantity(v);
+  if (change==="device-point") {
+    const chosen=activeContext?.units.find(device=>device.id===field.dataset.unit);
+    if (!chosen?.sku) return;
+    const existing=Object.values(roomChanges(p)).find(row=>row.room===chosen.room&&row.sku===chosen.base);
+    const xy=[...(chosen.xy ?? planMarkerPosition(chosen))];
+    xy[Number(field.dataset.axis)]=Number(v)/100;
+    const row=projectRows(route.id,p,projectColor(p,sector())).find(row=>row.id===chosen.rowId);
+    if (!row) return;
+    return setChange(chosen.room+":"+(existing?.oldSku ?? chosen.base),{sku:chosen.base,qty:row.qty,
+      points:{ ...row.points,[chosen.index+1]:xy }});
+  }
+  if (change==="zone-name"||change==="zone-type"||change==="zone-box") {
+    const zones=regions(p);
+    const zone=zones?.[route.p.room] ?? Object.values(zones ?? {})[0];
+    if (!zone) return;
+    if (change==="zone-name") zone.name=v.trim().slice(0,50)||zone.name;
+    if (change==="zone-type" && Object.hasOwn(typeName,v)) zone.type=v;
+    if (change==="zone-box") {
+      zone.box[Number(field.dataset.axis)]=Number(v);
+      zone.box=normalizeBox(zone.box);
+    }
+    zone.verify=true;
+    delete p.confirmed;
+    return updateState();
+  }
   if (change==="budget") {
     state.picker.budget=Number(v);
     track("budget_select",{budget:Number(v)});
@@ -1392,7 +1848,15 @@ document.addEventListener("change",event=>{
   if (change==="project-budget") p.budget=Math.min(1500000,Math.max(5000,Number(v)||5000));
   if (change==="project-stage") p.stage=v;
   if (change==="project-room") return setRoomQuery({room:v,unit:""});
-  if (change==="project-sku") return setChange(key,{sku:v,qty:Math.min(30,quantity(qty))});
+  if (change==="project-sku") {
+    const [room,oldSku]=key.split(":");
+    const previous=roomChanges(p)[key]?.sku ?? oldSku;
+    if (v!==previous && projectRows(route.id,p,projectColor(p,sector())).some(r=>r.room===room&&r.base===v)) {
+      field.value=previous;
+      return toast("Этот артикул уже есть в комнате. Измените его количество.");
+    }
+    return setChange(key,{sku:v,qty:Math.min(30,quantity(qty))});
+  }
   if (change==="project-qty") return setChange(key,{sku,qty:Math.min(30,quantity(v))});
   if (change==="project-location") return setChange(key,{sku,qty:Math.min(30,quantity(qty)),location:v,xy:null});
   if (change==="project-point") {

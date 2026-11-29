@@ -85,8 +85,10 @@ export function specificationXlsx(rows, { title, selection, names = {} }) {
       Object.fromEntries(Array.from({ length:8 }, (_, i) => [i,1]))),
     ...rows.map((row, i) => {
       const n = i + 8;
+      const positions=Object.entries(row.points ?? {}).filter(([idx])=>Number(idx)<=row.qty)
+        .map(([idx,coords])=>idx+": "+coords.map(v=>Math.round(100*v)+"%").join(" / "));
       return cells([roomName(row.room,names), row.title, row.sku, row.color, row.qty, row.price,
-        { formula:"E" + n + "*F" + n, value:row.qty * row.price }, row.location ?? ""], n, { 5:2, 6:2 });
+        { formula:"E" + n + "*F" + n, value:row.qty * row.price }, [row.location,...positions].filter(Boolean).join(" · ")], n, { 5:2, 6:2 });
     }),
     cells(["Итого", "", "", "", count(rows), "", rows.length
       ? { formula:"SUM(G8:G" + (7 + rows.length) + ")", value:total(rows) } : 0], 8 + rows.length, { 0:3, 6:2 }),

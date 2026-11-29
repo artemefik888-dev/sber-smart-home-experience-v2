@@ -1,4 +1,4 @@
-import { catalog, colorPairs, roomKits, layouts, cases } from "./release-data.mjs";
+import { catalog, colorPairs, roomKits, layouts, cases } from "./release-data.mjs?v=20261129.2";
 
 export { catalog, roomKits, layouts, cases };
 export const levels = { basic: "Базовый", comfort: "Комфорт", max: "Максимум" };
@@ -92,6 +92,7 @@ export function groupRows(rows) {
 export function instances(rows) {
   return rows.flatMap(row => Array.from({ length: row.qty }, (_, index) => ({
     ...row, rowId: row.id, id: row.id + ":" + (index + 1), index,
+    ...(row.points?.[index+1] ? {xy:row.points[index+1]} : {}),
   })));
 }
 
@@ -145,11 +146,11 @@ export const questionTypes = {
 
 export function applyAdjustments(rows, changes, color) {
   const merged = new Map(rows.map(row => [row.id, row]));
-  for (const { room, oldSku, sku, qty, location, xy } of Object.values(changes)) {
+  for (const { room, oldSku, sku, qty, location, xy, points } of Object.values(changes)) {
     const oldId = room + ":" + baseSku(oldSku);
     const next = makeRow(room, sku, qty, color);
     merged.delete(oldId);
-    if (next) merged.set(next.id, { ...next, location: location ?? "", xy });
+    if (next) merged.set(next.id, { ...next, location: location ?? "", xy, points });
   }
   return [...merged.values()];
 }

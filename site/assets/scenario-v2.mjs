@@ -1,7 +1,7 @@
 import { baseSku, count, deviceInfo, instances, roomType } from "./model.mjs";
 import { entries, roleSku, customerAvailability, businessAvailability, deprecatedIds, globalIdeas } from "./scenario-data-v2.mjs";
 
-export const partnerLabel = "Партнёрское устройство · не входит в комплект и расчёт";
+export const partnerLabel = "Партнёрское устройство · вне комплекта и расчёта";
 const entryById = new Map(entries.map(s=>[s.id,s]));
 const roleBases = {
   ...roleSku,
@@ -204,7 +204,8 @@ const programs = {
   L06:climate("Комната приближается к заданной температуре."),
   L10:P({switch2:false,home:false,robot:false},F("Команда «Начни уборку»",{}),[
     F("Включается обычный свет",{switch2:true}), F("Home подтверждает",{home:true}),
-    F("Совместимый робот выезжает с базы",{robot:true},"robot"),],"Обычный свет включён для уборки."),
+    F("Совместимый робот выезжает с базы",{robot:true},"robot"),
+    F("Робот вернулся на базу",{robot:false},"robot"),],"Короткая уборка закончена. Робот на базе."),
   B01:bedtime(true), B02:wake(true),
   B03:P({switch2:false,"switch2.2":false,bulb:0},F("Запрошен ночной свет",{}),[
     F("Умная лампа включается на малой яркости",{bulb:[15,"amber"]}),],"У кровати есть свет, потолок остаётся тёмным."),
@@ -317,12 +318,14 @@ export class ScenarioPlayer {
   start(steps, callback) {
     this.stop();
     const token=this.token;
-    const delay=this.reduce()?220:720;
+    const reduced=this.reduce();
+    let offset=0;
     const phases=steps.map((step,i)=>({...step,phase:i===0?"event":i===steps.length-1?"done":"action"}));
     phases.forEach((step,i)=>{
       const deliver=()=>{ if (token===this.token) callback(step,i); };
       if (!i) deliver();
-      else this.timers.push(this.schedule(deliver,i*delay));
+      else this.timers.push(this.schedule(deliver,offset));
+      offset+=reduced ? 220 : step.hold ?? 720;
     });
   }
 }

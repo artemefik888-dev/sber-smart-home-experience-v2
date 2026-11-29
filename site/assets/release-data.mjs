@@ -1,7 +1,7 @@
 export const dataVersion = "2026-11-25-approved";
 
 export const catalog = {
-  "SBDV-00306": {"title":"Умная лампа E27/A70 Matter","rrc":990,"description":"Умная лампа Matter"},
+  "SBDV-00306": {"title":"Умная лампа E27/A70 Matter","rrc":990,"description":"Умная лампа Matter","image":"sbdv-00306.png"},
   "SBDV-00305": {"title":"Умная лампа E27/A60 Matter","rrc":890,"description":"Умная лампа Matter","image":"sbdv-00305.png"},
   "SBDV-00307": {"title":"Умная лампа E14/C37 Matter","rrc":890,"description":"Умная лампа Matter","image":"sbdv-00307.png"},
   "SBDV-00301": {"title":"Умное реле 1 канальное, с опц.нейтралью, Zigbee","rrc":1990,"description":"Умное Zigbee реле","image":"sbdv-00301.png"},
@@ -27,7 +27,7 @@ export const catalog = {
   "SBDV-00250Y": {"title":"SberBoom Mini 2, электрический желтый, модель SBDV-00250Y","rrc":3990,"description":"Умная колонка с голосовым управлением","image":"sbdv-00250y.png"},
   "SBDV-00171D": {"title":"SberBoom Home, морской, модель SBDV-00171D","rrc":6990,"description":"Умная колонка с голосовым управлением","image":"sbdv-00171d.png"},
   "SBDV-00171G": {"title":"SberBoom Home, туманный, модель SBDV-00171G","rrc":6990,"description":"Умная колонка с голосовым управлением","image":"sbdv-00171g.png"},
-  "SBDV-00171V": {"title":"SberBoom Home, фисташковый, модель SBDV-00171V","rrc":6990,"description":"Умная колонка с голосовым управлением"},
+  "SBDV-00171V": {"title":"SberBoom Home, фисташковый, модель SBDV-00171V","rrc":6990,"description":"Умная колонка с голосовым управлением","image":"sbdv-00171v.png"},
   "SBDV-00068": {"title":"Умный хаб Sber SBDV-00068","rrc":2790,"description":"Умный хаб","image":"sbdv-00068.png"},
   "SBDV-00079": {"title":"Умный датчик температуры и влажности товарный знак SBER","rrc":1790,"description":"Умный датчик температуры и влажности","image":"sbdv-00079.png"},
   "SBDV-00029": {"title":"Умный датчик движения товарный знак SBER","rrc":1990,"description":"Умный датчик движения","image":"sbdv-00029.png"},
