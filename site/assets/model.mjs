@@ -96,7 +96,7 @@ export function instances(rows) {
   })));
 }
 
-export function cartRows(kits, sceneSelections, color) {
+export function cartRows(kits, sceneSelections, color, kitColors = {}) {
   const merged = new Map();
   function add(row, source) {
     const prev = merged.get(row.id);
@@ -104,8 +104,12 @@ export function cartRows(kits, sceneSelections, color) {
       ...row, qty: Math.max(row.qty, prev?.qty ?? 0), sources: [...(prev?.sources ?? []), source],
     });
   }
-  for (const [room, level] of Object.entries(kits)) kitRows(room, level, color).forEach(row => add(row, levels[level]));
-  for (const sc of Object.values(sceneSelections)) listRows(sc.room, sc.items, color).forEach(row => add(row, sc.name));
+  for (const [room, level] of Object.entries(kits)) {
+    kitRows(room, level, kitColors[room] ?? color).forEach(row => add(row, levels[level]));
+  }
+  for (const sc of Object.values(sceneSelections)) {
+    listRows(sc.room, sc.items, kitColors[sc.room] ?? color).forEach(row => add(row, sc.name));
+  }
   return [...merged.values()];
 }
 

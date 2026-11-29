@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { total, count, makeRow, instances, kitRows } from "../site/assets/model.mjs";
+import { total, count, makeRow, instances, kitRows, cartRows, planLabels, planRows } from "../site/assets/model.mjs";
 import { projectRows, suggestedLayout, normalizeBox, sumGroups, groupQuantity } from "../site/assets/business-project.mjs";
 import { curtainsGeometry } from "../site/assets/interior.mjs";
 import { sheetScore } from "../site/assets/plan-file.mjs";
@@ -48,11 +48,21 @@ assert.ok(closed.bottom<half.bottom && half.bottom<open.bottom);
 assert.match(renderPlan("demo").markup,/apartment-floor-atlas\.jpg/);
 assert.doesNotMatch(renderPlan("demo","",true).markup,/apartment-floor-atlas/);
 const two=renderPlan("two","living");
+assert.equal(planLabels.two[1],"60 м²");
+assert.equal(total(planRows("two","max","white")),129280);
 assert.match(two.markup,/Типовая схема 2-комнатной квартиры/);
 assert.equal([...two.markup.matchAll(/class="two-door"/g)].length,6);
 assert.equal([...two.markup.matchAll(/class="iso-window"/g)].length,3);
 assert.doesNotMatch(two.markup,/apartment-floor-atlas/);
 assert.notDeepEqual(two.label("entry"),two.keyPoint("entry","door"));
+
+const carbonEntry=kitRows("entry","max","carbon");
+const pickedKit=cartRows({entry:"max"},{entryScene:{
+  room:"entry",name:"Я дома",items:[["ATN000115Z",1]],
+}},"white",{entry:"carbon"});
+assert.deepEqual(pickedKit.map(row=>row.sku),carbonEntry.map(row=>row.sku));
+assert.equal(total(pickedKit),total(carbonEntry));
+assert.equal(cartRows({entry:"max"},{},"white").find(row=>row.kind==="switch").sku,"ATN000115Z");
 
 const pixels=new Uint8ClampedArray(300*200*4).fill(255);
 const wall=(x1,y1,x2,y2)=> {

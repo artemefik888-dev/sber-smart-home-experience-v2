@@ -2,19 +2,19 @@ import {
   catalog, rooms, roomKits, layouts, cases, levels, functions, tasks, planLabels, deviceInfo,
   roomName, roomType, count, total, rub, kitRows, planRows, caseRows, makeRow, instances, groupRows, baseSku,
   recommendedKits, cartRows, quantity, questionTypes, caseRoom,
-} from "./model.mjs?v=20261129.10";
-import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs?v=20261129.10";
+} from "./model.mjs?v=20261129.12";
+import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./scenes.mjs?v=20261129.12";
 import {
   resolveScenes, buyRows, conditions, scenarioFrames, resolveChange, companionDevices,
   sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer,
-} from "./scenario-v2.mjs?v=20261129.10";
-import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.10";
+} from "./scenario-v2.mjs?v=20261129.12";
+import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.12";
 import { downloadSpecification } from "./export.mjs";
-import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.10";
+import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.12";
 import { robotArtFor, captureReturn, syncRobot } from "./device-motion.mjs";
-import { importPlan, loadPlanPreview, analyzePlanLocally } from "./plan-file.mjs?v=20261129.10";
+import { importPlan, loadPlanPreview, analyzePlanLocally } from "./plan-file.mjs?v=20261129.12";
 import { boxOverlap } from "./plan-pilot.mjs";
-import { projectRows, projectType, regions, namesFor, sourceKey, normalizeBox, typeName, suggestedLayout, groupQuantity, sumGroups } from "./business-project.mjs?v=20261129.10";
+import { projectRows, projectType, regions, namesFor, sourceKey, normalizeBox, typeName, suggestedLayout, groupQuantity, sumGroups } from "./business-project.mjs?v=20261129.12";
 
 const app = document.querySelector("#app");
 const notice = document.querySelector("#toast");
@@ -44,6 +44,7 @@ const saved = readStorage(storage);
 const state = {
   color: saved?.color === "carbon" || (!saved && old?.switchColor === "carbon") ? "carbon" : "white",
   kits: saved?.kits ?? {}, selected: saved?.selected ?? {}, controls: saved?.controls ?? {},
+  kitColors: saved?.kitColors ?? {}, pickerLevels: saved?.pickerLevels ?? {},
   simulation: saved?.simulation ?? {},
   showSceneLabels: saved?.showSceneLabels ?? true,
   picker: saved?.picker ?? { tasks: ["light","climate","safety"], rooms: [...keys], budget: 100000 },
@@ -235,10 +236,11 @@ function toggler(color, segment = "") {
 }
 const primaryPaths = [
   ["Попробовать в квартире", path("room","living")],
-  ["Подобрать комплект", path("pick")],
+  ["Подобрать решение", path("pick")],
   ["Смотреть сценарии", path("stories")],
 ];
-const readyCart = () => cartRows(state.kits,state.selected,state.color);
+const readyCart = () => cartRows(state.kits,state.selected,state.color,state.kitColors);
+const kitInCart = (room,level) => state.kits[room]===level && (state.kitColors[room] ?? state.color)===state.color;
 function shell() {
   nav.innerHTML = primaryPaths.map(([label,url]) => link(label,url,"nav-link")).join("")
     + link("Для бизнеса",path("business"),"nav-link business-link")
@@ -717,7 +719,7 @@ function sceneWorkspace(context) {
       settings.map(([id,label])=>chip(label,Boolean(context.settings[id]),"scenario-setting",{id})).join("")+'</div></details>':"")+
     (context.selectable?'<section class="room-kit">'+disclosures(context.rows)+
       '<div class="add-scene"><div>'+price(total(context.rows))+'<small>'+esc(levels[context.level || "max"])+'</small></div>'+
-      btn(state.kits[context.room]===(context.level||"max")?"В комплекте ✓":"Добавить набор","add-kit",{ room:context.room,level:context.level||"max" },"button soft")+'</div>'+
+      btn(kitInCart(context.room,context.level||"max")?"В комплекте ✓":"Добавить набор","add-kit",{ room:context.room,level:context.level||"max" },"button soft")+'</div>'+
       link("Другие комплектации",path("pick","",{ room:context.room, task:active?.category }),"text-link")+
       (context.level?link("Посмотреть все возможности",path("room",context.room),"text-link"):"")+'</section>':"")+'</aside></div>';
 }
@@ -747,34 +749,43 @@ function stories() {
     link("Вся квартира в 3D",path("tour","",{room}),"button")+'</div><div class="grid three">'+(cards||'<p class="muted">Для этой пары фильтров сценариев нет. Выберите другую комнату или задачу.</p>')+'</div></div>';
 }
 
+function kitDetails(room,level) {
+  const items=kitRows(room,level,state.color);
+  const scenarios=resolveScenes(room,items,{level});
+  const example=scenarios[0];
+  return '<div class="kit-levels" role="group" aria-label="Уровень набора">'+Object.entries(levels).map(([key,label])=>
+    btn(label,"kit-level",{room,level:key},"kit-level",'aria-pressed="'+(key===level)+'"')).join("")+'</div>'+
+    '<div class="kit-example" aria-live="polite"><p>'+esc(example?.name ?? rooms[room].story)+'</p>'+
+    (scenarios.length>1?'<small>Сценариев '+scenarios.length+'</small>':"")+'</div>'+
+    '<div class="kit-offer">'+price(total(items))+link("Попробовать",path("room",room,{level,scene:example?.id}),"button kit-try")+
+    btn(kitInCart(room,level)?"В комплекте ✓":"Добавить набор","add-kit",{room,level},"button primary kit-add")+'</div>'+
+    disclosures(items,"Состав",{detail:false});
+}
+
 function picker() {
   const p = state.picker;
   const rec = recommendedKits(p.rooms,p.tasks,p.budget,state.color);
-  let rows = "";
-  for (const room of keys.filter(id=>p.rooms.includes(id))) {
-    rows += '<section class="kit-room" id="kit-'+room+'"><div class="kit-room-intro">'+image(room)+'<div><h2>'+esc(roomName(room))+'</h2><p>'+esc(rooms[room].pitch)+'</p></div></div>'+
-      '<div class="grid three">'+Object.entries(levels).map(([level,label]) => {
-        const items=kitRows(room,level,state.color);
-        const scenarios=resolveScenes(room,items,{level});
-        const recommended=rec.chosen[room]===level;
-        return '<article class="kit-card '+(recommended?"recommended":"")+'"><div class="row"><h3>'+label+'</h3>'+
-          (recommended?'<small class="badge">По задачам</small>':"")+'</div>'+price(total(items))+
-          '<p>'+scenarios.slice(0,2).map(s=>esc(s.name)).join(" · ")+'<small class="body-small">Сценариев: '+scenarios.length+'</small></p>'+
-          disclosures(items,"Состав",{ detail:false })+'<div class="action-row">'+link("Попробовать",path("room",room,{level}),"button")+
-          btn(state.kits[room]===level?"В комплекте ✓":"Добавить в комплект","add-kit",{room,level},"button soft")+'</div></article>';
-      }).join("")+'</div></section>';
-  }
+  const rows=keys.filter(room=>p.rooms.includes(room)).map(room=>{
+    const selected=state.pickerLevels[room] ?? state.kits[room];
+    const level=Object.hasOwn(levels,selected)?selected:"basic";
+    return '<article class="room-kit-card" id="kit-'+room+'" aria-labelledby="kit-name-'+room+'">'+image(room,"kit-room-photo")+
+      '<div class="kit-card-body"><h3 id="kit-name-'+room+'">'+esc(roomName(room))+'</h3>'+
+      '<div class="kit-level-content">'+kitDetails(room,level)+'</div></div></article>';
+  }).join("");
   const budgetActions = [15000,25000,40000,70000,100000,150000].map(value=>chip(rub(value),p.budget===value,"budget",{value})).join("");
-  return '<div class="wrap page">'+back(path("home"))+title("Соберите свой комплект","Выберите комнаты, задачи и комфортный бюджет.")+
+  return '<div class="wrap page kit-picker">'+back(path("home"))+
+    '<h1>Подобрать решение</h1><section aria-labelledby="ready-kits-title"><div class="kit-picker-heading">'+
+    '<h2 id="ready-kits-title">Готовые наборы по комнатам</h2>'+toggler(state.color)+'</div>'+
+    '<details class="disclosure picker-options"><summary>Задачи, комнаты и бюджет</summary>'+
     '<div class="picker-filters"><section class="surface filter-card"><h3>Какие задачи важны</h3><div class="pills">'+Object.entries(tasks).map(([id,label])=>chip(label,p.tasks.includes(id),"pick-task",{id})).join("")+'</div>'+
     (p.tasks.includes("curtains")?'<p class="muted">'+link("Попробовать управление шторами",path("stories","",{task:"curtains"}),"text-link")+' · совместимое устройство</p>':"")+
     '<h3>Где установить</h3><div class="pills">'+keys.map(id=>chip(esc(roomName(id)),p.rooms.includes(id),"pick-room",{id})).join("")+'</div></section>'+
     '<section class="surface filter-card"><div class="row"><h3>Бюджет</h3>'+price(p.budget)+'</div><input type="range" min="5000" max="150000" step="1000" value="'+p.budget+'" data-change="budget" aria-label="Бюджет">'+
-    '<div class="pills">'+budgetActions+'</div><div class="color-line"><b>Цвет ЭУИ</b>'+toggler(state.color)+'</div></section></div>'+
+    '<div class="pills">'+budgetActions+'</div></section></div>'+
     '<div class="recommend-row"><div><b>'+(rec.sum?"Предложение по выбранным комнатам":"Выберите хотя бы одну комнату и задачу")+'</b>'+
     (rec.sum?'<span>'+rub(rec.sum)+(rec.surcharge?' · доплата '+rub(rec.surcharge):' · в пределах бюджета')+'</span>':"")+'</div>'+
-    link("Вся квартира в 3D",path("tour"),"button")+'</div>'+
-    rows+'</div>';
+    link("Вся квартира в 3D",path("tour"),"button")+'</div></details>'+
+    '<div class="room-kit-grid">'+(rows||'<p class="muted">Выберите комнаты, чтобы увидеть наборы.</p>')+'</div></section></div>';
 }
 
 function cart(checkout = false) {
@@ -784,7 +795,7 @@ function cart(checkout = false) {
       title("Комплект собран","Демонстрационное оформление завершено.")+link("Вернуться к комплекту",path("cart"),"button primary")+'</article></section>';
   }
   if (!rows.length) return '<div class="wrap page">'+back(path("home"))+title("Мой комплект","Выберите набор в комнате или добавьте устройства для сценария.")+
-    '<div class="surface empty">'+link("Подобрать комплект",path("pick"),"button primary")+'</div></div>';
+    '<div class="surface empty">'+link("Подобрать решение",path("pick"),"button primary")+'</div></div>';
   return '<div class="wrap page">'+back(checkout?path("cart"):path("pick"))+
     title(checkout?"Демо-оформление":"Мой комплект",checkout?"Проверьте состав перед демонстрационным подтверждением.":"Устройства сгруппированы по комнатам и источникам выбора.")+
     '<div class="summary-layout"><div class="surface cart-content">'+
@@ -1026,6 +1037,7 @@ function libraryCard(item, segment, color) {
     '<div class="row">'+(item.variableProducts?'<b>Под расчёт</b>':price(total(rows)))+
     link("Попробовать",path("case",item.id,{segment}),"button")+'</div></div></article>';
 }
+const planArea = area => area.replace(/\s+м²$/, "\u00a0м²");
 function sectorScreen() {
   const segment = sectors[route.id]?route.id:"repair";
   const color = state.b2b[segment].color;
@@ -1037,9 +1049,10 @@ function sectorScreen() {
     '<div class="action-row above">'+btn("Выбрать готовую квартиру","choose-typical",{},"button")+
     link("Загрузить свой план",path("project","two",{segment}),"button primary")+'</div>'+
     '<div class="grid four plans-grid">'+Object.entries(planLabels).map(([id,[name,area]]) =>
-      '<article class="plan-card '+(id==="two"?"plan-card-reference":"")+'"><div class="plan-thumb">'+renderPlan(id).markup+'</div><div class="plan-card-body"><small>'+area+'</small><h2>'+name+'</h2><p>'+esc(featureText[id])+'</p>'+
+      '<article class="plan-card" data-plan-id="'+id+'"><div class="plan-thumb">'+renderPlan(id).markup+'</div><div class="plan-card-body">'+
+      '<small class="plan-card-area">'+esc(planArea(area))+'</small><h2>'+esc(name)+'</h2><p>'+esc(featureText[id])+'</p>'+
       price(total(planRows(id,"max",color)))+'<small>Максимальная комплектация</small>'+
-      link("Открыть квартиру",path("layout",id,{segment}),"button primary")+'</div></article>').join("")+'</div>'+
+      link("Открыть квартиру",path("layout",id,{segment,variant:"max"}),"button primary")+'</div></article>').join("")+'</div>'+
     '<section class="project-strip"><div><h2>Подбор по своему плану</h2><p>Откройте PDF, JPG или PNG, уточните помещения и получите состав.</p>'+
     link("Открыть редактор проекта",path("project","two",{segment}),"button primary")+'</div><div><h2>Работа с расчётами</h2><p>'+
     (segment==="developer"?"Соберите группы квартир и выгрузите общий Excel.":"Уточните оборудование и подготовьте Excel для сметы.")+'</p>'+
@@ -1079,7 +1092,7 @@ function layoutScreen() {
   });
   activeContext=context;
   if (route.p.interior!=="1") setMapContext(id,rows,{ segment,names });
-  const label=planLabels[id].join(" · ");
+  const label=planLabels[id].map(planArea).join(" · ");
   const variantUrl = v => path("layout",id,{segment,variant:v,room:selectedRoom,pins:route.p.pins});
   const mapChoice=id==="two" && context.units.find(d=>d.id===route.p.unit && d.kind==="switch" && allowed.has(d.id));
   const mapChoiceOn=mapChoice && currentValue(context.scope,mapChoice);
@@ -1087,7 +1100,7 @@ function layoutScreen() {
     esc(stateLabel(mapChoice.kind,mapChoiceOn))+'</small></div>'+btn(mapChoiceOn?"Выключить свет":"Включить свет","toggle-device",
     {unit:mapChoice.id},"button soft",'aria-pressed="'+Boolean(mapChoiceOn)+'"')+'</div>' : "";
   return '<div class="wrap page'+(id==="two"?" two-layout":"")+'">'+back(path("sector",segment))+
-    '<div class="row heading-row">'+title(esc(label).replace(" м²","&nbsp;м²"),featureText[id],sectors[segment])+toggler(color,segment)+'</div>'+
+    '<div class="row heading-row">'+title(esc(label),featureText[id],sectors[segment])+toggler(color,segment)+'</div>'+
     variantTabs(variant,variantUrl,v=>planRows(id,v,color,segment==="repair"?business.quantities[id+":"+v]:undefined))+
     (route.p.interior==="1" ? '<div class="above">'+link("На плане квартиры",href(selectedRoom,route.p.unit),"button")+'</div>'+sceneWorkspace(context) :
     '<div class="scene-layout"><div class="surface map-panel">'+palettePins(id,names,units,selectedRoom,allowed,{ href,deviceHref,segment,plan:id })+
@@ -1604,7 +1617,12 @@ document.addEventListener("click", event => {
   if (action==="color") {
     if (segment && route.name==="project") p.color=value;
     else if (segment && state.b2b[segment]) state.b2b[segment].color=value;
-    else state.color=value;
+    else {
+      state.color=value;
+      if (route.name==="cart") {
+        for (const room of Object.keys(state.kits)) state.kitColors[room]=value;
+      }
+    }
     track("color_select",{segment,value});
     return updateState();
   }
@@ -1619,15 +1637,30 @@ document.addEventListener("click", event => {
     track("budget_select",{ budget:state.picker.budget });
     return updateState();
   }
+  if (action==="kit-level" && route.name==="pick" && Object.hasOwn(roomKits,room) && Object.hasOwn(levels,level)) {
+    const card=button.closest(".room-kit-card");
+    const contents=card.querySelector(".kit-level-content");
+    const detailsOpen=contents.querySelector("details").open;
+    state.pickerLevels[room]=level;
+    save();
+    contents.innerHTML=kitDetails(room,level);
+    contents.querySelector("details").open=detailsOpen;
+    contents.querySelector('[data-do="kit-level"][aria-pressed="true"]').focus({preventScroll:true});
+    return;
+  }
   if (action==="add-kit") {
-    const replacing=state.kits[room] && state.kits[room]!==level;
+    const replacing=state.kits[room] && !kitInCart(room,level);
     state.kits[room]=level;
+    state.kitColors[room]=state.color;
     track("kit_add",{room,level});
     updateState();
     return toast(replacing?"Комплектация комнаты заменена":"Набор в комплекте");
   }
   if (action==="remove-kit" || action==="remove-scene") {
-    if (action==="remove-kit") delete state.kits[room];
+    if (action==="remove-kit") {
+      delete state.kits[room];
+      delete state.kitColors[room];
+    }
     else delete state.selected[id];
     track(action,{room,id});
     return updateState();

@@ -198,7 +198,6 @@ select,input[type=number],input[type=text] { min-height:44px; }
 
 .pipe-detail { visibility:hidden; }
 .valve-moving .pipe-detail,.closed-water .pipe-detail { visibility:visible; }
-.plan-thumb { height:clamp(139px,14vw,200px); background:#e9eee5; padding:13px; }
 .map-visual:not(.flat) { background:#eaf0e7; }
 .map-visual:not(.flat) .iso-art { filter:drop-shadow(0 12px 12px #27211340); }
 .map-pin-group { pointer-events:none; min-width:0; width:max-content; max-width:150px; z-index:3; }
