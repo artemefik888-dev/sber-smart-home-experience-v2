@@ -7,7 +7,7 @@ import { roomScenes, condition, defaults, stateLabel, devicePosition } from "./s
 import {
   resolveScenes, buyRows, conditions, scenarioFrames, resolveChange, companionDevices,
   sceneAliases, matchesRole, partnerLabel, apartmentIdeas, apartmentFrames, ScenarioPlayer, kitScenarioPreview,
-} from "./scenario-v2.mjs?v=20261129.13";
+} from "./scenario-v2.mjs?v=20261129.14";
 import { renderPlan, geometry, pinGroup } from "./plan.mjs?v=20261129.12";
 import { downloadSpecification } from "./export.mjs";
 import { curtainsGeometry, interiorObjects } from "./interior.mjs?v=20261129.12";

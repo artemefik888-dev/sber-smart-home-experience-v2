@@ -77,27 +77,28 @@ export function resolveScenes(room, rows, options={}) {
 }
 
 const previousKitLevel = { comfort:"basic", max:"comfort" };
-const kitSceneUpgrades = {
+const kitSceneExamples = {
   kitchen: {
-    comfort:{ id:"K01", detail:"Вместе с подсветкой столешницы включается рабочий свет." },
+    comfort:{ id:"K02", detail:"Рабочий свет гаснет, а у стола остаётся тёплая подсветка." },
   },
   bedroom: {
-    comfort:{ id:"B02", detail:"К пробуждению радиатор переходит на утреннюю уставку." },
+    basic:{ id:"B03" },
+    comfort:{ id:"B02", detail:"При пробуждении терморегулятор задаёт температуру для утра." },
     max:{ id:"B01", detail:"После настройки розетка отключает выбранный прибор на ночь." },
   },
 };
 export function kitScenarioPreview(room, level, color, settings) {
   const scenarios = resolveScenes(room,kitRows(room,level,color),{ level,settings });
+  const preferred = kitSceneExamples[room]?.[level];
+  const example = preferred && scenarios.find(scene=>scene.id===preferred.id);
+  if (example) return { scenarios, example, detail:preferred.detail };
   const previousLevel = previousKitLevel[level];
   if (!previousLevel) return { scenarios, example:scenarios[0] };
   const previousIds = new Set(resolveScenes(room,kitRows(room,previousLevel,color),{
     level:previousLevel,settings,
   }).map(scene=>scene.id));
   const added = scenarios.find(scene=>!previousIds.has(scene.id));
-  if (added) return { scenarios, example:added };
-  const upgrade = kitSceneUpgrades[room]?.[level];
-  const expanded = upgrade && scenarios.find(scene=>scene.id===upgrade.id);
-  return { scenarios, example:expanded ?? scenarios[0], detail:expanded ? upgrade.detail : "" };
+  return { scenarios, example:added ?? scenarios[0] };
 }
 
 export function buyRows(s, rows) {

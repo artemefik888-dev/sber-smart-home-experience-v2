@@ -43,9 +43,9 @@ for (const [room, selections] of Object.entries(customerAvailability)) {
 
 const kitExamples = {
   entry: ["E01","E03","E04"],
-  kitchen: ["K01","K01","K06"],
+  kitchen: ["K01","K02","K06"],
   living: ["L01","L04","L06"],
-  bedroom: ["B01","B02","B01"],
+  bedroom: ["B03","B02","B01"],
   nursery: ["N01","N03","N05"],
   bath: ["W01","W03","W06"],
 };
@@ -53,12 +53,13 @@ for (const [room, examples] of Object.entries(kitExamples)) {
   for (const color of ["white","carbon"]) {
     const previews = ["basic","comfort","max"].map(level=>kitScenarioPreview(room,level,color));
     assert.deepEqual(previews.map(({example})=>example.id),examples,room);
-    assert.equal(new Set(previews.map(({example,detail})=>example.id+" "+(detail ?? ""))).size,3,room);
+    assert.equal(new Set(previews.map(({example})=>example.name)).size,3,room);
   }
 }
-const cooking = kitScenarioPreview("kitchen","comfort","white");
-assert.ok(cooking.detail && cooking.example.buyRoles.includes("switch2"));
-assert.ok(!kitScenarioPreview("kitchen","basic","white").example.buyRoles.includes("switch2"));
+const dinner = kitScenarioPreview("kitchen","comfort","white");
+assert.ok(dinner.detail && dinner.example.buyRoles.includes("switch2"));
+const basicDinner = kitScenarioPreview("kitchen","basic","white").scenarios.find(scene=>scene.id==="K02");
+assert.ok(!basicDinner.buyRoles.includes("switch2"));
 const morning = kitScenarioPreview("bedroom","comfort","white");
 assert.ok(morning.detail && morning.example.buyRoles.includes("radiator"));
 const bedtime = kitScenarioPreview("bedroom","max","white");
