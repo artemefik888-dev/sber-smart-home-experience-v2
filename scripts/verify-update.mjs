@@ -4,6 +4,7 @@ import { projectRows, suggestedLayout, normalizeBox, sumGroups, groupQuantity } 
 import { curtainsGeometry } from "../site/assets/interior.mjs";
 import { sheetScore } from "../site/assets/plan-file.mjs";
 import { renderPlan } from "../site/assets/plan.mjs";
+import { analyzePixels, boxOverlap } from "../site/assets/plan-pilot.mjs";
 
 const draft = { variant:"max", selectedRooms:[], types:{}, changes:{}, names:{} };
 assert.equal(total(projectRows("studio",draft,"white")),91380);
@@ -43,4 +44,26 @@ assert.ok(closed.top>half.top && half.top>open.top);
 assert.ok(closed.bottom<half.bottom && half.bottom<open.bottom);
 assert.match(renderPlan("demo").markup,/apartment-floor-atlas\.jpg/);
 assert.doesNotMatch(renderPlan("demo","",true).markup,/apartment-floor-atlas/);
+const two=renderPlan("two","living");
+assert.match(two.markup,/Типовая схема 2-комнатной квартиры/);
+assert.equal([...two.markup.matchAll(/class="two-door"/g)].length,6);
+assert.equal([...two.markup.matchAll(/class="iso-window"/g)].length,3);
+assert.doesNotMatch(two.markup,/apartment-floor-atlas/);
+assert.notDeepEqual(two.label("entry"),two.keyPoint("entry","door"));
+
+const pixels=new Uint8ClampedArray(300*200*4).fill(255);
+const wall=(x1,y1,x2,y2)=> {
+  for(let y=y1;y<y2;y++) for(let x=x1;x<x2;x++) pixels.fill(30,(y*300+x)*4,(y*300+x)*4+3);
+};
+wall(40,35,262,43);
+wall(40,152,262,161);
+wall(40,35,49,161);
+wall(253,35,262,161);
+wall(145,35,152,161);
+const analyzed=analyzePixels(pixels,300,200,[{text:"Спальня",x:.3,y:.45},{text:"Кухня",x:.68,y:.45}]);
+assert.deepEqual(analyzed.map(zone=>zone.type).sort(),["bedroom","kitchen"]);
+assert.ok(analyzed.every(zone=>zone.verify));
+assert.ok(analyzePixels(pixels,300,200).every(zone=>zone.type==="unknown"));
+assert.equal(boxOverlap([0,0,50,50],[10,10,20,20]),1);
+assert.equal(suggestedLayout({a:{type:"unknown"}}),"");
 console.log("Cinematic positions, source sheet selection, shared project rows and B2B aggregation passed.");

@@ -1,4 +1,5 @@
 import { roomType } from "./model.mjs";
+import { renderTwoPlan } from "./plan-two.mjs?v=20261129.5";
 
 // Illustrative geometry, one layout per assortment. Coordinates are in metres on the floor plane.
 export const geometry = {
@@ -67,6 +68,7 @@ function blueprintDetails(project,[x,y,w,h],type,recognized) {
 }
 
 export function renderPlan(id, active = "", flat = false, highlights = {}) {
+  if (id==="two" && !flat) return renderTwoPlan(active);
   const rects = geometry[id] ?? geometry.demo;
   const { project, width, height } = projection(rects, flat);
   const byDepth = Object.entries(rects).sort(([,a],[,b]) => a[0]+a[1]-b[0]-b[1]);

@@ -13,13 +13,13 @@ export const namesFor = (layoutId,project) => {
     { ...layouts[layoutId].groups,...project.names };
 };
 export const projectType = (project,room) => regions(project)?.[room]?.type ?? project.types[room];
-export const typeName = { kitchen_living:"Кухня-гостиная", loggia:"Лоджия", ...Object.fromEntries([
+export const typeName = { kitchen_living:"Кухня-гостиная", loggia:"Лоджия", unknown:"Требует уточнения", ...Object.fromEntries([
   ["entry","Прихожая"],["kitchen","Кухня"],["living","Гостиная"],["bedroom","Спальня"],
   ["nursery","Детская"],["bath","Ванная"],["utility","Сантехнический шкаф"],
 ]) };
 
 export function suggestedLayout(zones) {
-  const values=Object.values(zones);
+  const values=Object.values(zones).filter(zone=>zone.type!=="unknown");
   const bedrooms=values.filter(zone=>["bedroom","nursery"].includes(zone.type)).length;
   const living=values.some(zone=>zone.type==="living");
   if (!values.length) return "";
@@ -37,7 +37,7 @@ export function projectRows(id, project, color) {
   const use=uses[project.variant] ?? uses.max;
   const rows=project.manual?[]:active.flatMap(room=>{
     const type=projectType(project,room);
-    if (type==="loggia") return [];
+    if (type==="loggia"||type==="unknown") return [];
     if (project.caseId && room===project.caseRoom && !zones && !type) {
       return (project.caseSeed?.map(([sku,qty])=>makeRow(room,sku,qty,color)) ?? caseRows(project.caseId,color,project.caseOptions)).filter(row=>row && use.includes(pinGroup(row)));
     }

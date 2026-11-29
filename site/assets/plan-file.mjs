@@ -111,3 +111,31 @@ export function loadPlanPreview(meta) {
   }
   return renderCache.get(key);
 }
+
+export async function analyzePlanLocally(meta) {
+  const {analyzePixels}=await import("./plan-pilot.mjs");
+  const preview=await loadPlanPreview(meta);
+  const response=await fetch(preview.url);
+  const bitmap=await createImageBitmap(await response.blob());
+  const scale=Math.min(1,920/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement("canvas");
+  canvas.width=Math.round(bitmap.width*scale);
+  canvas.height=Math.round(bitmap.height*scale);
+  const context=canvas.getContext("2d",{willReadFrequently:true});
+  context.fillStyle="white";
+  context.fillRect(0,0,canvas.width,canvas.height);
+  context.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  bitmap.close();
+  let labels=[];
+  if(meta.type==="pdf") {
+    const page=await decoded.get(meta.id).getPage(meta.page);
+    const viewport=page.getViewport({scale:1});
+    labels=(await page.getTextContent()).items.filter(item=>item.str?.trim()).map(item=>{
+      const [x,y]=viewport.convertToViewportPoint(item.transform[4]+item.width/2,item.transform[5]+item.height/2);
+      return {text:item.str,x:x/viewport.width,y:y/viewport.height};
+    });
+  }
+  const pixels=context.getImageData(0,0,canvas.width,canvas.height);
+  return {page:meta.page,sourceId:meta.id,width:preview.width,height:preview.height,method:meta.type==="pdf"?
+    "Контуры листа и подписи из PDF":"Контуры изображения",zones:analyzePixels(pixels.data,canvas.width,canvas.height,labels)};
+}

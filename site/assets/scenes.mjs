@@ -136,7 +136,7 @@ export function stateLabel(type, value) {
 export const deviceTask = deviceCategory;
 export const positions = {
   living: { switch:[7,50], strip:[49,16], speaker:[15,52], lamp:[66,36], socket:[7,87], climate:[46,45],
-    heat:[90,65], curtain:[89,34], robot:[58,89] },
+    heat:[90,65], curtain:[89,34], robot:[14,73] },
   entry: { door:[20,18], switch:[49,49], motion:[78,15], hub:[12,57], button:[51,61], speaker:[24,71] },
   kitchen: { water:[86,89], switch:[9,56], motion:[12,17], speaker:[44,71], strip:[73,50], socket:[80,62],
     climate:[32,43], heat:[13,73], robot:[71,92], kettle:[93,54] },

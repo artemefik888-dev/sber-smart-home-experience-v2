@@ -49,7 +49,7 @@ export function interiorObjects(room) {
   return '<div class="surface-light ceiling-wash"></div><div class="surface-light lamp-light" style="--lamp-x:'+geometry.lamp[0]+'%;--lamp-y:'+geometry.lamp[1]+'%"></div>'+
     '<div class="surface-light reflected-strip"></div>'+lights(geometry)+
     '<div class="beam-from-window"></div><div class="curtain-track"></div><div class="moving-curtain"></div>'+
-    '<div class="robot-dock"></div><div class="robot-travel"><i></i></div>'+
+    '<div class="robot-dock"></div><div class="robot-travel"><i></i>'+(room==="living"?'<b class="robot-bearing"></b>':"")+'</div>'+
     '<div class="wet-floor"><i class="falling-water"></i>'+spill+'</div>'+
     '<div class="pipe-detail"><span>Узел подачи воды</span>'+pipes+'<strong class="pipe-open">Поток идёт</strong><strong class="pipe-closed">Поток остановлен</strong></div>';
 }
